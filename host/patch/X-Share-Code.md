@@ -4,6 +4,27 @@ WorkBuddy 站点反代层支持 `X-Share-Code` 请求头鉴权（实测通过）
 
 上游源码位置：`WGooold/Orbis/packages/host/src/`。
 
+## 已注入本机（2026-12-23 实测成功）
+
+上游源码目录 `D:/workbuddy工作文件夹/2026-12-22-16-51-46/Orbis` 已应用两处补丁并编译，配置已写入 `C:\Users\fox\.orbis\config.json`：
+
+```json
+{
+  "relayUrl": "wss://orbis-relay-wb.app.workbuddy.host",
+  "runtimeCredential": "orbis-wb-relay-credential",
+  "adminToken": "orbis-wb-relay-credential"
+}
+```
+
+启动命令（需带 `ORBIS_SHARE_CODE`）：
+
+```bash
+ORBIS_SHARE_CODE=MHBBZRMUZK ORBIS_DISABLE_UPDATE_CHECK=1 \
+  node packages/host/dist/cli.js host
+```
+
+实测结果：`[host] relay connected`，hostId `957e8019-036c-4b22-a453-796d33c8f755`；`requestPairingCode` 成功拿到云端配对码。
+
 ## 改动点 1：WS 连接（relay-client.ts）
 
 `openWebSocket()` 当前：
