@@ -173,15 +173,29 @@ export class OrbisDeviceClient {
     });
   }
 
+  /** 只消费指定 kind 的 v2.frame，忽略旧连接残留的其它帧。 */
+  #waitForFrame(kind) {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`timeout waiting ${kind} frame`)), 15000);
+      const onRaw = (text) => {
+        let msg;
+        try { msg = JSON.parse(text); } catch { return; }
+        if (msg.type !== 'v2.frame' || msg.envelope?.hdr?.k !== kind) return;
+        clearTimeout(t);
+        this.#ws.off('message', onRaw);
+        resolve(msg.envelope);
+      };
+      this.#ws.on('message', (raw) => onRaw(raw.toString()));
+    });
+  }
+
   async #waitForPairFrame() {
-    const msg = await this.#waitFor('v2.frame');
-    if (msg.envelope?.hdr?.k !== 'pair') throw new Error(`expected pair frame, got ${msg.envelope?.hdr?.k}`);
-    return msg.envelope;
+    return this.#waitForFrame('pair');
   }
 
   async #waitForHandshake(expected) {
-    const msg = await this.#waitFor('v2.frame');
-    const body = JSON.parse(Buffer.from(msg.envelope.ct, 'base64url').toString());
+    const env = await this.#waitForFrame('hs');
+    const body = JSON.parse(Buffer.from(env.ct, 'base64url').toString());
     if (body.type !== expected) throw new Error(`expected ${expected}, got ${body.type}`);
     return body;
   }
