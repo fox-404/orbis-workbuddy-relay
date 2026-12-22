@@ -76,7 +76,8 @@ PORT=3000 node bridge/server.js
 ## 完成度与边界（诚实说明）
 
 - ✅ Relay、鉴权、E2E 密码学、桥接服务骨架均已实测跑通。
-- ⚠️ `bridge/device-client.mjs` 的握手与业务命令已按上游协议实现并通过本地互操作测试，但**尚未与真实运行的 Orbis Host 做完整联调**（需要一台跑着 Host + Codex 的电脑配合）。`docs/COMMANDS.md` 记录了待核对的业务命令格式。
+- ✅ **真机端到端已打通（2026-12-23）**：云端纯 Relay + 本机编译注入的 Orbis Host + 临时网页客户端，完整走通配对（`pair-request`/`pair-accept`）→ `device.authenticate` → HS1/2/3 握手 → 加密命令 `session.list` → 收到 `session.list.result`。Host 日志确认 `[debug] 收到 session.list` 并回包。
+- ⚠️ 临时网页目前只验证了只读命令 `session.list`；向 Codex 发实际任务还需对齐 `runtime.command` 的输入格式（见 `docs/COMMANDS.md`）。
 - ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验。
 - 本项目是个人改造实验，非官方项目；上游升级后 vendored 协议需同步。
 
