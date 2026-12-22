@@ -1,0 +1,53 @@
+# 云端 Relay（WorkBuddy 站点版）
+
+裁剪版 Orbis Relay，适配 WorkBuddy 单端口 Serverless 沙箱。
+
+## 环境变量
+
+| 变量 | 必填 | 说明 |
+| --- | --- | --- |
+| `PORT` | 否 | 监听端口，默认 3000（WorkBuddy 部署自动注入） |
+| `ORBIS_RUNTIME_CREDENTIAL` | 是 | Host 认证凭据，与 Host `config.json` 的 `runtimeCredential` 一致 |
+| `ORBIS_ADMIN_TOKEN` | 否 | 管理员配对凭据 |
+| `ORBIS_PAIRING_TTL_MS` | 否 | 配对码有效期，默认 300000（5 分钟） |
+| `WB_CLOUD_ENDPOINT` | 否 | WorkBuddy 云数据库 endpoint（激活云服务后从 publicConfig 获得） |
+| `WB_CLOUD_PUBLISHABLE_KEY` | 否 | WorkBuddy 云数据库 publishableKey |
+| `ORBIS_SHARE_CODE` | 否 | 仅本地调试用；部署到 WorkBuddy 时由反代层处理，服务本身不需要 |
+
+## 本地运行
+
+```bash
+npm install
+ORBIS_RUNTIME_CREDENTIAL=test-secret PORT=3000 node server.js
+curl localhost:3000/healthz
+```
+
+## 部署到 WorkBuddy 云服务
+
+1. 激活云服务，拿到 publicConfig 的 `endpoint` 和 `publishableKey`；
+2. 创建两张表（见下）；
+3. 用站点发布工具部署本目录，语言 `node`，入口 `server.js`；
+4. 发布后得到 `https://域名/?sharecode=XXX`，把域名和 sharecode 分别交给 Host 和手机端。
+
+## 云数据库表结构
+
+```sql
+create table orbis_pairing_codes (
+  code_hash text primary key,
+  host_id text not null default '',
+  expires_at bigint not null
+);
+
+create table orbis_devices (
+  cred_hash text primary key,
+  device_id text not null,
+  host_id text,
+  name text not null
+);
+```
+
+两表需开启 RLS 并授予 service 读写（按 WorkBuddy 云服务的 management 流程创建）。若未配置云数据库环境变量，服务自动降级为内存态：重启后需重新扫码配对。
+
+## 端到端加密
+
+本 Relay 只按 `v2.frame` 的 `envelope.hdr.to` 路由，**不解密 `ct`**。Host 与手机端之间的 E2E 由上游 `@orbis/e2e` 负责，协议版本必须与 Host 一致。

@@ -1,0 +1,13 @@
+{
+  "name": "orbis-relay-workbuddy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Orbis Relay 裁剪版：适配 WorkBuddy 云服务的单端口 WebSocket 中继",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}

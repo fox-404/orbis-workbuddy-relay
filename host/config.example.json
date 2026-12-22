@@ -1,0 +1,5 @@
+{
+  "relayUrl": "wss://你的应用域名.app.workbuddy.host",
+  "runtimeCredential": "请填一个强随机字符串，与云端 Relay 的 ORBIS_RUNTIME_CREDENTIAL 一致",
+  "adminToken": "可选：配对时签发设备凭据用"
+}

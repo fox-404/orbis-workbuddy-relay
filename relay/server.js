@@ -1,0 +1,204 @@
+/**
+ * Orbis Relay 裁剪版 —— WorkBuddy 云服务部署版
+ *
+ * 保留上游 @orbis/relay 的核心职责：
+ *   1. HTTP 配对端点：/v1/pairing-codes、/v1/pairings
+ *   2. WS 端点：/v1/runtime（Host）、/v1/device（手机/Web 控制台）
+ *   3. v2.frame 按 hdr.to 在 Host 与设备间转发，Relay 零知识（不看 ct 明文）
+ *
+ * 裁掉在 Serverless 沙箱跑不了/不需要的：SQLite 遥测、APNs、MCP 隧道、STUN、文件下载托管。
+ *
+ * 鉴权：WorkBuddy 站点反代层处理 sharecode（query / X-Share-Code 头 / cookie），
+ *      本服务不重复实现，只需保证路由与 WS 升级正常。
+ *
+ * 持久化：配对码与设备凭据优先写 WorkBuddy 云数据库（见 cloud.js）；
+ *      未配置云数据库时降级为内存态（重启需重新配对，见 README）。
+ */
+import { createServer } from 'node:http';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { WebSocketServer, WebSocket } from 'ws';
+import { createStateStore } from './cloud.js';
+
+const PORT = Number(process.env.PORT ?? 3000);
+const PAIRING_TTL_MS = Number(process.env.ORBIS_PAIRING_TTL_MS ?? 300_000);
+const RUNTIME_CREDENTIAL = process.env.ORBIS_RUNTIME_CREDENTIAL ?? '';
+const ADMIN_TOKEN = process.env.ORBIS_ADMIN_TOKEN ?? '';
+
+const sha256 = (s) => createHash('sha256').update(s).digest();
+const hex = (s) => sha256(s).toString('hex');
+const safeEqual = (a, b) => {
+  const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+};
+
+const store = await createStateStore();
+await store.init();
+
+const json = (res, status, body) => {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(text);
+};
+const readJson = (req) => new Promise((resolve, reject) => {
+  let raw = '';
+  req.on('data', (c) => { raw += c; if (raw.length > 1_000_000) reject(new Error('too large')); });
+  req.on('end', () => { try { resolve(raw ? JSON.parse(raw) : {}); } catch (e) { reject(e); } });
+  req.on('error', reject);
+});
+
+const pairingCodes = new Map();   // codeHash -> { hostId, expiresAt }
+const devicesByCredential = new Map(); // credHash -> { deviceId, hostId, name }
+const runtimes = new Map();       // hostId -> WebSocket
+const deviceSockets = new Set();  // WebSocket
+
+// 启动时从持久层恢复配对码与设备
+for (const row of await store.loadPairingCodes()) {
+  pairingCodes.set(row.code_hash, { hostId: row.host_id, expiresAt: row.expires_at });
+}
+for (const row of await store.loadDevices()) {
+  devicesByCredential.set(row.cred_hash, { deviceId: row.device_id, hostId: row.host_id, name: row.name });
+}
+
+const send = (ws, obj) => {
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+};
+
+const broadcastHostPresence = (msg) => {
+  for (const s of deviceSockets) send(s, msg);
+};
+
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url ?? '/', 'http://relay.invalid');
+    const p = url.pathname;
+
+    if (p === '/healthz' && req.method === 'GET') {
+      return json(res, 200, { status: 'ok', hosts: runtimes.size, devices: deviceSockets.size });
+    }
+
+    // Host 申请一个配对码（Bearer = runtimeCredential）
+    if (p === '/v1/pairing-codes' && req.method === 'POST') {
+      const bearer = req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice(7) : undefined;
+      const hostId = bearer && RUNTIME_CREDENTIAL && safeEqual(bearer, RUNTIME_CREDENTIAL)
+        ? 'host' : undefined;
+      if (!hostId && !(ADMIN_TOKEN && bearer && safeEqual(bearer, ADMIN_TOKEN))) {
+        return json(res, 401, { error: 'unauthorized' });
+      }
+      for (const [k, v] of pairingCodes) if (v.expiresAt <= Date.now()) pairingCodes.delete(k);
+      if (pairingCodes.size >= 10_000) return json(res, 429, { error: 'too_many_requests' });
+      const code = randomBytes(6).toString('base64url').toUpperCase();
+      const row = { code_hash: hex(code), host_id: hostId ?? '', expires_at: Date.now() + PAIRING_TTL_MS };
+      pairingCodes.set(row.code_hash, { hostId: row.host_id, expiresAt: row.expires_at });
+      await store.savePairingCode(row);
+      return json(res, 201, { code, expiresInMs: PAIRING_TTL_MS });
+    }
+
+    // 手机/Web 控制台用配对码换设备凭据
+    if (p === '/v1/pairings' && req.method === 'POST') {
+      const body = await readJson(req);
+      if (typeof body.code !== 'string' || typeof body.deviceName !== 'string' || !body.deviceName.trim()) {
+        return json(res, 400, { error: 'invalid_request' });
+      }
+      const hash = hex(body.code);
+      const pairing = pairingCodes.get(hash);
+      pairingCodes.delete(hash);
+      if (!pairing || pairing.expiresAt < Date.now()) return json(res, 401, { error: 'invalid_pairing_code' });
+      await store.deletePairingCode(hash);
+      const deviceId = randomBytes(16).toString('hex');
+      const credential = randomBytes(32).toString('base64url');
+      const row = {
+        cred_hash: hex(credential), device_id: deviceId,
+        host_id: pairing.hostId || null, name: body.deviceName.trim().slice(0, 128),
+      };
+      devicesByCredential.set(row.cred_hash, { deviceId, hostId: row.host_id, name: row.name });
+      await store.saveDevice(row);
+      return json(res, 201, { deviceId, credential });
+    }
+
+    return json(res, 404, { error: 'not_found' });
+  } catch (e) {
+    return json(res, 500, { error: 'internal_error' });
+  }
+});
+
+// ---- WebSocket ----
+const runtimeWss = new WebSocketServer({ noServer: true });
+const deviceWss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const p = new URL(req.url ?? '/', 'http://relay.invalid').pathname;
+  const wss = p === '/v1/runtime' ? runtimeWss : p === '/v1/device' ? deviceWss : undefined;
+  if (!wss) { socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+// Host 连接
+runtimeWss.on('connection', (ws) => {
+  let hostId;
+  const heartbeat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.ping(); }, 25_000);
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw.toString()); } catch { return send(ws, { type: 'protocol.error', code: 'invalid_message' }); }
+    if (!hostId) {
+      if (msg.type !== 'runtime.authenticate') return send(ws, { type: 'protocol.error', code: 'unauthorized' });
+      if (!RUNTIME_CREDENTIAL || !safeEqual(msg.credential ?? '', RUNTIME_CREDENTIAL)) {
+        return send(ws, { type: 'protocol.error', code: 'unauthorized' });
+      }
+      hostId = msg.runtime?.runtimeId ?? 'host';
+      const prev = runtimes.get(hostId);
+      if (prev && prev !== ws) prev.close(4001, 'replaced');
+      runtimes.set(hostId, ws);
+      send(ws, { type: 'runtime.ready', protocolVersion: msg.protocolVersion, runtimeId: hostId });
+      broadcastHostPresence({ type: 'host.online', hostId });
+      return;
+    }
+    if (msg.type === 'v2.frame') {
+      const target = [...deviceSockets].find((s) => s.deviceId === msg.envelope?.hdr?.to);
+      if (!target) return send(ws, { type: 'protocol.error', code: 'device_offline', targetDeviceId: msg.envelope?.hdr?.to });
+      return send(target, msg);
+    }
+  });
+  ws.on('close', () => {
+    clearInterval(heartbeat);
+    if (hostId && runtimes.get(hostId) === ws) {
+      runtimes.delete(hostId);
+      broadcastHostPresence({ type: 'host.offline', hostId });
+    }
+  });
+});
+
+// 手机 / Web 控制台连接
+deviceWss.on('connection', (ws) => {
+  let device;
+  const heartbeat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.ping(); }, 25_000);
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw.toString()); } catch { return send(ws, { type: 'protocol.error', code: 'invalid_message' }); }
+    if (!device) {
+      if (msg.type !== 'device.authenticate') return send(ws, { type: 'protocol.error', code: 'unauthorized' });
+      const cred = devicesByCredential.get(hex(msg.credential ?? ''));
+      if (!cred) return send(ws, { type: 'protocol.error', code: 'unauthorized' });
+      device = cred;
+      ws.deviceId = cred.deviceId;
+      for (const s of deviceSockets) if (s.deviceId === cred.deviceId) { deviceSockets.delete(s); s.close(4001, 'replaced'); }
+      deviceSockets.add(ws);
+      return send(ws, {
+        type: 'device.ready', protocolVersion: msg.protocolVersion,
+        deviceId: cred.deviceId, notificationEpoch: null, runtimes: [], agents: null,
+      });
+    }
+    if (msg.type === 'v2.frame') {
+      const host = runtimes.get(msg.envelope?.hdr?.to);
+      if (!host) return send(ws, { type: 'protocol.error', code: 'runtime_offline' });
+      return send(host, msg);
+    }
+  });
+  ws.on('close', () => { clearInterval(heartbeat); deviceSockets.delete(ws); });
+});
+
+server.listen(PORT, '0.0.0.0', () => console.log(`orbis-relay-workbuddy listening on ${PORT}`));
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => server.close(() => process.exit(0)));
+}
