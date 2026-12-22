@@ -78,7 +78,8 @@ PORT=3000 node bridge/server.js
 - ✅ Relay、鉴权、E2E 密码学、桥接服务骨架均已实测跑通。
 - ✅ **真机端到端已打通（2026-12-23）**：云端纯 Relay + 本机编译注入的 Orbis Host + 临时网页客户端，完整走通配对（`pair-request`/`pair-accept`）→ `device.authenticate` → HS1/2/3 握手 → 加密命令 `session.list` → 收到 `session.list.result`。Host 日志确认 `[debug] 收到 session.list` 并回包。
 - ✅ **两项核心功能已实测通过（详见 `docs/TEST-RESULTS.md`）**：历史对话读取（`session.catalog.query` 读到 11 条真实 Codex 历史 + `session.activate` 恢复指定会话）、新对话发起（`session.activate` + `target.type: "new"` 创建真实会话）。
-- ⚠️ 向会话发送聊天文本的输入格式尚未联调；云端 Relay 与 Host 的配对、握手、加密帧转发、会话启停均已打通。
+- ✅ **聊天文本收发已实测通过**：`runtime.command` + `user_message` 发出后，Codex 经中转站真实回复「收到」，完整 `turn.started` / `message.delta` / `message.finished` / `turn.finished` 事件流到达客户端；临时网页可直接输入文字发消息。
+- 客户端已复用上游 `EnvelopeReassembler` 处理 `piece` 分片帧，避免大消息 AEAD 误判。
 - ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验。
 - 本项目是个人改造实验，非官方项目；上游升级后 vendored 协议需同步。
 

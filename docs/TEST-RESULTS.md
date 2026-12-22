@@ -40,6 +40,14 @@ Host 日志：`Codex 会话已激活：01a29eb1-608e-7073-9688-7cdd572992af（cw
 
 **结论**：新对话发起成功，在指定工作目录创建了真实 Codex 会话。
 
+## 功能 3：发送聊天文本并接收 Codex 回复 ✅
+
+`runtime.command` + `command: {type: "user_message", text, messageId}`：
+
+- 发送「回复两个字：收到」到新会话 `01a29eb1-...`
+- 收到完整事件流：`turn.started` → `message.started`(user) → `message.finished`(user) → `message.started`(assistant) → `message.delta`("收到") → `message.finished`(assistant, content="收到") → `turn.finished`(outcome=completed, durationMs=7436)
+- 0 个 error 事件（修复了 `piece` 分片帧重组：客户端此前把分片帧误送进 AEAD 解密，报 53 次 `decrypt_failed`；现复用上游 `EnvelopeReassembler`）
+
 ## 关键发现
 
 - 上游 Host 启用 `codex` CLI 后端必须能找到 `codex.exe`（本机 Codex 桌面端自带，通过 `ORBIS_CODEX_ENTRY` 指定）；仅启用 `codexDesktop` 时，因缺少 Orbis 包装器，Host 无法接入桌面端会话。

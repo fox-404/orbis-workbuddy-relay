@@ -81,9 +81,18 @@ $('reconnect').onclick = async () => {
 let reqId = 1;
 $('send').onclick = async () => {
   const text = $('msg').value.trim(); if (!text) return;
-  // 临时测试：text 为 JSON 时直接作为命令发送，否则发只读 session.list 探测
+  // 纯 JSON 视为协议命令，其它文本作为聊天消息发给 Codex
   let payload;
-  try { payload = JSON.parse(text); } catch { payload = { type: 'session.list', protocolVersion: 19, requestId: 'web-' + (reqId++) }; }
+  if (text.startsWith('{')) {
+    try { payload = JSON.parse(text); } catch { payload = null; }
+  }
+  if (!payload) {
+    payload = {
+      type: 'runtime.command', protocolVersion: 19,
+      runtimeId: 'codex', commandId: 'cmd-' + (reqId++),
+      command: { type: 'user_message', text, messageId: 'msg-' + Date.now() },
+    };
+  }
   const r = await fetch('/api/command', {
     method: 'POST', headers: {'content-type':'application/json'},
     body: JSON.stringify({ payload }),
@@ -103,7 +112,15 @@ async function poll() {
         lastTs = Math.max(lastTs, e.ts);
         const div = document.createElement('div');
         div.className = 'ev' + (e.type === 'error' ? ' error' : '');
-        div.textContent = `[${e.type}] ` + (e.payload ? JSON.stringify(e.payload) : (e.message || e.code || ''));
+        const inner = e.payload?.event ?? e.payload;
+        if (inner?.type === 'message.delta' || inner?.type === 'message.finished') {
+          div.textContent = `[${inner.role ?? (inner.type === 'message.delta' ? 'assistant' : '')}] ` +
+            (inner.delta ?? (inner.message?.content?.map(c => c.text ?? '').join('') || ''));
+        } else if (inner?.type === 'message.started' || inner?.type === 'turn.finished' || inner?.type === 'turn.started') {
+          div.textContent = `[${inner.type}] ${inner.outcome ?? ''}`;
+        } else {
+          div.textContent = `[${e.type}] ` + (e.payload ? JSON.stringify(e.payload).slice(0, 200) : (e.message || e.code || ''));
+        }
         box.appendChild(div);
       }
       box.scrollTop = box.scrollHeight;

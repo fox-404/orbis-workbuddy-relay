@@ -21,6 +21,7 @@ import {
   DeviceHandshake,
   E2eChannel,
 } from '../dist/vendor/e2e/index.js';
+import { EnvelopeReassembler } from '../dist/vendor/protocol/piece.js';
 
 const fromB64 = (s) => Buffer.from(s, 'base64url');
 const toB64 = (b) => Buffer.from(b).toString('base64url');
@@ -36,6 +37,7 @@ export class OrbisDeviceClient {
   #ready = false;
   #onEvent;
   #saveState;
+  #reassembler = new EnvelopeReassembler();
 
   constructor(onEvent = () => {}) {
     this.#onEvent = onEvent;
@@ -139,7 +141,9 @@ export class OrbisDeviceClient {
       this.#onEvent({ type: 'error', code: msg.code, message: msg.message });
     }
     if (msg.type === 'v2.frame' && this.#channel) {
-      const env = msg.envelope;
+      // 先重组 piece 分片帧（切成小片的已封信封），非片帧原样返回。
+      const env = this.#reassembler.accept(msg.envelope);
+      if (!env) return;
       // ping 帧是保活载荷，不是 JSON 业务命令，忽略即可。
       if (env.hdr?.k === 'ping') return;
       try {
