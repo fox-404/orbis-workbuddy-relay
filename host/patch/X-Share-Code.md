@@ -34,6 +34,8 @@ await fetch(url, { ...init, headers: { ...init?.headers, ...headers } });
 
 涉及端点：`/v1/pairing-codes`、`/v1/pairings`、`/healthz`。
 
+**关键**：`/v1/pairing-codes` 的 runtime credential 必须用 `X-Orbis-Credential` 头传，不能用 `Authorization: Bearer`——WorkBuddy 网关会覆写 `Authorization`（实测服务端收到 `Bearer sit_...`）。`runtime.authenticate` 的凭证在 WS JSON 消息体内，无需改。
+
 ## 改动点 3：配置 relayUrl
 
 `config.json`（状态目录，默认 `~/.orbis/config.json`）：

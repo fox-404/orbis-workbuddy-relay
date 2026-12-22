@@ -74,6 +74,30 @@ workbuddy_sites_deploy
 
 规律：**sharecode 必须是查询参数，且出现在路径之后**。
 
+### 2.4 网关覆写 Authorization 头（2026-12-23 实测）
+
+部署纯 Relay 后联调 `/v1/pairing-codes` 返回 401。加临时诊断端点（仅回哈希前缀）确认：
+
+- 客户端发 `Authorization: Bearer orbis-wb-relay-credential`，服务端收到 `Bearer sit_r...`（网关自己的令牌），哈希 `af6ec3bd8283` ≠ 期望 `68aa606c1d59`；
+- `envPresent: false`，说明沙箱未注入环境变量，默认值生效。
+
+结论：**WorkBuddy 网关覆写 `Authorization` 头**，共享凭证不能走这个头。改用自定义头 `X-Orbis-Credential` 后 201 通过。WS 的 `runtime.authenticate` 凭证在 JSON 消息体内，不受影响。
+
+### 2.5 纯 Relay 云端联调结果（2026-12-23）
+
+部署目录 `relay/`，域名 `https://orbis-relay-wb.app.workbuddy.host/?sharecode=MHBBZRMUZK`，8 步全通：
+
+1. `POST /v1/pairing-codes`（`X-Orbis-Credential`）→ 201 拿到配对码
+2. `POST /v1/pairings` → 201 拿到 deviceId + credential
+3. Host `wss://域名/v1/runtime`（`X-Share-Code` 头）→ OPEN
+4. `runtime.authenticate` → `runtime.ready`
+5. 设备 `wss://域名/v1/device`（`X-Share-Code` 头）→ OPEN
+6. `device.authenticate` → `device.ready`
+7. 设备→Host `v2.frame` 转发成功（密文原样）
+8. Host→设备 `v2.frame` 转发成功（密文原样）
+
+云端只做按 `hdr.to` 的零知识转发，符合「云服务中转」设计。
+
 ## 3. 原生 App 的硬约束（不可行证明）
 
 手机 App 拼接（`RelayClient.kt`）：

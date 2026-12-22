@@ -21,7 +21,7 @@ import { createStateStore } from './cloud.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const PAIRING_TTL_MS = Number(process.env.ORBIS_PAIRING_TTL_MS ?? 300_000);
-const RUNTIME_CREDENTIAL = process.env.ORBIS_RUNTIME_CREDENTIAL ?? '';
+const RUNTIME_CREDENTIAL = process.env.ORBIS_RUNTIME_CREDENTIAL ?? 'orbis-wb-relay-credential';
 const ADMIN_TOKEN = process.env.ORBIS_ADMIN_TOKEN ?? '';
 
 const sha256 = (s) => createHash('sha256').update(s).digest();
@@ -76,10 +76,13 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { status: 'ok', hosts: runtimes.size, devices: deviceSockets.size });
     }
 
-    // Host 申请一个配对码（Bearer = runtimeCredential）
+    // Host 申请一个配对码
+    // 注意：WorkBuddy 网关会覆写 Authorization 头，所以凭证必须走自定义头 X-Orbis-Credential；
+    // 本地直连时仍兼容 Authorization: Bearer。
     if (p === '/v1/pairing-codes' && req.method === 'POST') {
-      const bearer = req.headers.authorization?.startsWith('Bearer ')
-        ? req.headers.authorization.slice(7) : undefined;
+      const auth = req.headers.authorization;
+      const bearer = req.headers['x-orbis-credential']
+        ?? (auth?.startsWith('Bearer ') ? auth.slice(7) : undefined);
       const hostId = bearer && RUNTIME_CREDENTIAL && safeEqual(bearer, RUNTIME_CREDENTIAL)
         ? 'host' : undefined;
       if (!hostId && !(ADMIN_TOKEN && bearer && safeEqual(bearer, ADMIN_TOKEN))) {

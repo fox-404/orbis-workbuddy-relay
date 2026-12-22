@@ -14,6 +14,8 @@
 | `WB_CLOUD_PUBLISHABLE_KEY` | 否 | WorkBuddy 云数据库 publishableKey |
 | `ORBIS_SHARE_CODE` | 否 | 仅本地调试用；部署到 WorkBuddy 时由反代层处理，服务本身不需要 |
 
+**凭证头的重要约束**：WorkBuddy 站点网关会**覆写 `Authorization` 头**（服务端收到的是网关自己的 `Bearer sit_...`），因此 Host 申请配对码时必须用自定义头 `X-Orbis-Credential: <ORBIS_RUNTIME_CREDENTIAL>`，不能用 `Authorization: Bearer`。本地直连仍兼容 `Authorization: Bearer`。WS 的 `runtime.authenticate` 凭证放在 JSON 消息体里，不受影响。
+
 ## 本地运行
 
 ```bash
