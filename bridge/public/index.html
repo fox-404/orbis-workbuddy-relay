@@ -32,7 +32,8 @@
   <div class="card">
     <div class="hint">粘贴电脑端 <code>orbis pair</code> 打印的二维码文本（JSON），连接本机 Codex。</div>
     <textarea id="qr" placeholder='{"v":2,"relayUrl":"wss://...","code":"...","psk":"..."}'></textarea>
-    <button id="connect" style="margin-top:8px">连接</button>
+    <button id="connect" style="margin-top:8px">配对连接</button>
+    <button id="reconnect" style="margin-top:8px;margin-left:8px;background:#34c759">重连已配对主机</button>
   </div>
   <div class="card">
     <div class="hint">来自 Codex 的事件 / 输出：</div>
@@ -65,11 +66,27 @@ $('connect').onclick = async () => {
   $('connect').disabled = false;
 };
 
+$('reconnect').onclick = async () => {
+  $('reconnect').disabled = true; $('status').textContent = '重连中…';
+  try {
+    const r = await fetch('/api/reconnect?sharecode=' + encodeURIComponent(sharecode), { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || '重连失败');
+    connected = true; $('status').textContent = '已连接（E2E）';
+    $('msg').disabled = false; $('send').disabled = false;
+  } catch (e) { $('status').textContent = '重连失败'; alert(e.message); }
+  $('reconnect').disabled = false;
+};
+
+let reqId = 1;
 $('send').onclick = async () => {
   const text = $('msg').value.trim(); if (!text) return;
+  // 临时测试：text 为 JSON 时直接作为命令发送，否则发只读 session.list 探测
+  let payload;
+  try { payload = JSON.parse(text); } catch { payload = { type: 'session.list', protocolVersion: 19, requestId: 'web-' + (reqId++) }; }
   const r = await fetch('/api/command', {
     method: 'POST', headers: {'content-type':'application/json'},
-    body: JSON.stringify({ payload: { type: 'input', text } }),
+    body: JSON.stringify({ payload }),
   });
   const d = await r.json();
   if (!r.ok) alert(d.error || '发送失败'); else $('msg').value = '';

@@ -58,7 +58,19 @@ const server = createServer(async (req, res) => {
       const shareCode = url.searchParams.get('sharecode') ?? body.sharecode ?? '';
       const headers = shareCode ? { 'X-Share-Code': shareCode } : {};
       await client.connect(body.qrText, { headers, deviceName: body.deviceName ?? 'WorkBuddy Web' });
-      return json(res, 200, { connected: true });
+      return json(res, 200, { connected: true, mode: 'paired' });
+    }
+    if (p === '/api/reconnect' && req.method === 'POST') {
+      const shareCode = url.searchParams.get('sharecode') ?? '';
+      const headers = shareCode ? { 'X-Share-Code': shareCode } : {};
+      events = [];
+      client?.close();
+      client = new OrbisDeviceClient((e) => {
+        events.push({ ...e, ts: Date.now() });
+        if (events.length > 500) events.shift();
+      });
+      await client.connectSaved({ headers });
+      return json(res, 200, { connected: true, mode: 'reconnected' });
     }
 
     // 发命令给 Codex Host（payload 由 Host 业务协议决定，见 docs/COMMANDS.md）

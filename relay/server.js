@@ -59,8 +59,13 @@ for (const row of await store.loadDevices()) {
   devicesByCredential.set(row.cred_hash, { deviceId: row.device_id, hostId: row.host_id, name: row.name });
 }
 
+const PROTOCOL_VERSION = 19;
 const send = (ws, obj) => {
-  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+  if (ws?.readyState === WebSocket.OPEN) {
+    // v2.frame 在协议里是 strict schema，必须带 protocolVersion，否则 Host 静默丢帧。
+    const frame = obj.type === 'v2.frame' ? { ...obj, protocolVersion: PROTOCOL_VERSION } : obj;
+    ws.send(JSON.stringify(frame));
+  }
 };
 
 const broadcastHostPresence = (msg) => {
@@ -152,7 +157,7 @@ runtimeWss.on('connection', (ws) => {
       const prev = runtimes.get(hostId);
       if (prev && prev !== ws) prev.close(4001, 'replaced');
       runtimes.set(hostId, ws);
-      send(ws, { type: 'runtime.ready', protocolVersion: msg.protocolVersion, runtimeId: hostId });
+      send(ws, { type: 'runtime.ready', protocolVersion: PROTOCOL_VERSION, runtimeId: hostId });
       broadcastHostPresence({ type: 'host.online', hostId });
       return;
     }
@@ -187,7 +192,7 @@ deviceWss.on('connection', (ws) => {
       for (const s of deviceSockets) if (s.deviceId === cred.deviceId) { deviceSockets.delete(s); s.close(4001, 'replaced'); }
       deviceSockets.add(ws);
       return send(ws, {
-        type: 'device.ready', protocolVersion: msg.protocolVersion,
+        type: 'device.ready', protocolVersion: PROTOCOL_VERSION,
         deviceId: cred.deviceId, notificationEpoch: null, runtimes: [], agents: null,
       });
     }

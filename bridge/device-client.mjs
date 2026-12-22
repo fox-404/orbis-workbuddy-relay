@@ -1,18 +1,22 @@
 /**
- * 设备侧 E2E 客户端（跑在 WorkBuddy 云端桥接进程里）
+ * 设备侧 E2E 客户端（临时网页测试用）
  *
- * 复用 vendor/ 里从上游 Orbis 复制的 E2E 协议（MIT），完成：
- *   扫码载荷 → 配对自己公钥 → 换设备凭据 → WS 连 Relay → HS1/HS2/HS3 握手 → 加密帧收发
+ * 复用 vendor/ 里从上游 Orbis 复制的 E2E 协议（MIT），完整走一遍手机 App 的流程：
+ *   二维码 → /v1/pairings 换凭据 → WS /v1/device → device.authenticate
+ *   → pair-request / pair-accept 帧 → HS1/HS2/HS3 握手 → E2eChannel 加密收发
  *
- * 这就是原生手机 App 干的事，只是用 Node 跑在云端，浏览器通过简单 HTTP API 驱动它。
+ * 云端只做纯中转，不解密；E2E 全部在本机测试客户端里完成。
  */
 import WebSocket from 'ws';
-import { randomBytes } from 'node:crypto';
+import { writeFile, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
   decodePairingQrText,
-  derivePskRoot,
-  deriveSharedSecret,
-  privateKeyFromRaw,
+  createDevicePairingSession,
+  verifyPairAccept,
+  buildPairEnvelope,
+  readPairEnvelope,
   generateX25519KeyPair,
   DeviceHandshake,
   E2eChannel,
@@ -20,6 +24,7 @@ import {
 
 const fromB64 = (s) => Buffer.from(s, 'base64url');
 const toB64 = (b) => Buffer.from(b).toString('base64url');
+const STATE_FILE = join(homedir(), '.orbis', 'web-test-client.json');
 
 export class OrbisDeviceClient {
   #ws;
@@ -30,6 +35,7 @@ export class OrbisDeviceClient {
   #pending = new Map();
   #ready = false;
   #onEvent;
+  #saveState;
 
   constructor(onEvent = () => {}) {
     this.#onEvent = onEvent;
@@ -37,53 +43,81 @@ export class OrbisDeviceClient {
 
   get ready() { return this.#ready; }
 
-  /**
-   * 连接：qrText 是电脑端 `orbis pair` 打印的二维码内容。
-   * relayUrl 里的 sharecode 由调用方保证（Head 请求头 / query），这里只处理协议。
-   */
   async connect(qrText, opts = {}) {
     const qr = decodePairingQrText(qrText);
     this.#hostId = qr.hostId;
     const hostPubRaw = fromB64(qr.hostPub);
     const psk = fromB64(qr.psk);
-
-    // 1. 用配对码换设备凭据（HTTP，鉴权头由 headers 传入）
-    const base = qr.relayUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '');
     const keyPair = generateX25519KeyPair();
-    const devicePub = toB64(keyPair.publicRaw);
-    this.#deviceId = randomBytes(16).toString('hex');
 
+    // 1. 用配对码换管道凭据
+    const base = qr.relayUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '');
+    const headers = { ...(opts.headers ?? {}) };
     const pairingRes = await fetch(`${base}/v1/pairings`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...(opts.headers ?? {}) },
-      body: JSON.stringify({
-        code: qr.code,
-        deviceName: opts.deviceName ?? 'Web Console',
-        // 上游 pair-request 用 devicePub + 一次性 psk 做 MAC 自举，这里只演示换凭据；
-        // 真正的 pskRoot 派生见下一步握手，MAC 校验在 Host 侧完成。
-      }),
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ code: qr.code, deviceName: opts.deviceName ?? 'Web Test' }),
     });
     if (!pairingRes.ok) throw new Error(`pairing failed: ${pairingRes.status}`);
-    const { credential } = await pairingRes.json();
+    // deviceId 由 Relay 签发，配对帧的 hdr.from 必须与之一致，否则 Host 的回帧路由不到本连接。
+    const { credential, deviceId } = await pairingRes.json();
+    this.#deviceId = deviceId;
 
-    // 2. 建 WS 连 Relay
+    // 2. 连 Relay 的 /v1/device，先绑定监听再发帧
     const url = `${qr.relayUrl.replace(/\/$/, '')}/v1/device`;
-    this.#ws = new WebSocket(url, { headers: opts.headers ?? {} });
+    this.#ws = new WebSocket(url, { headers });
     await new Promise((resolve, reject) => {
       this.#ws.once('open', resolve);
       this.#ws.once('error', reject);
+      this.#ws.once('unexpected-response', (_, r) => reject(new Error(`WS HTTP ${r.statusCode}`)));
     });
-    // 关键：在发任何帧之前就绑定 message 监听，否则 device.ready / hs2 可能在
-    // 监听器注册前到达而被丢弃（Node ws 的 open 之后消息可能立即到达）。
     this.#ws.on('message', (raw) => this.#handleMessage(raw.toString()));
 
-    this.#ws.send(JSON.stringify({
-      type: 'device.authenticate', protocolVersion: 1, credential,
-    }));
+    this.#ws.send(JSON.stringify({ type: 'device.authenticate', protocolVersion: 1, credential }));
     await this.#waitFor('device.ready');
 
-    // 3. E2E 握手：pskRoot = HKDF(ss, salt, info)，ss 由 hostPub + 我方私钥算出
-    const pskRoot = derivePskRootByHostPub(keyPair, hostPubRaw, psk);
+    // 3. 配对帧：算 pskRoot + pair-request，发给 Host，等 pair-accept
+    const session = createDevicePairingSession({
+      hostPublicRaw: hostPubRaw, psk, deviceId, deviceKeyPair: keyPair,
+    });
+    const pairReq = buildPairEnvelope({
+      room: this.#hostId, from: deviceId, to: this.#hostId, body: session.request,
+    });
+    this.#ws.send(JSON.stringify({ type: 'v2.frame', protocolVersion: 19, envelope: pairReq }));
+    const acceptEnvelope = await this.#waitForPairFrame();
+    const acceptBody = readPairEnvelope(acceptEnvelope);
+    if (acceptBody.type !== 'pair-accept') throw new Error(`expected pair-accept, got ${acceptBody.type}`);
+    verifyPairAccept(session, acceptBody);
+    this.#onEvent({ type: 'paired', deviceId, hostId: this.#hostId });
+
+    // 配对成功后 pair 进程会立即退出；保存凭据供常驻 Host 启动后重连握手。
+    this.#saveState = { relayUrl: qr.relayUrl, hostId: this.#hostId, deviceId, credential, pskRoot: toB64(session.pskRoot) };
+    await writeFile(STATE_FILE, JSON.stringify(this.#saveState, null, 2));
+
+    // 4. 连接握手 HS1 → HS2 → HS3
+    await this.#handshake(session.pskRoot);
+  }
+
+  /** 用已保存的配对凭据重连常驻 Host，走 device.authenticate + HS1/2/3。 */
+  async connectSaved(opts = {}) {
+    const state = JSON.parse(await readFile(STATE_FILE, 'utf8'));
+    this.#hostId = state.hostId;
+    this.#deviceId = state.deviceId;
+    const headers = { ...(opts.headers ?? {}) };
+    const url = `${state.relayUrl.replace(/\/$/, '')}/v1/device`;
+    this.#ws = new WebSocket(url, { headers });
+    await new Promise((resolve, reject) => {
+      this.#ws.once('open', resolve);
+      this.#ws.once('error', reject);
+      this.#ws.once('unexpected-response', (_, r) => reject(new Error(`WS HTTP ${r.statusCode}`)));
+    });
+    this.#ws.on('message', (raw) => this.#handleMessage(raw.toString()));
+    this.#ws.send(JSON.stringify({ type: 'device.authenticate', protocolVersion: 19, credential: state.credential }));
+    await this.#waitFor('device.ready');
+    await this.#handshake(fromB64(state.pskRoot));
+  }
+
+  async #handshake(pskRoot) {
     const handshake = new DeviceHandshake(pskRoot);
     const hs1 = handshake.start();
     this.#sendPlain('hs', hs1);
@@ -98,15 +132,23 @@ export class OrbisDeviceClient {
   #handleMessage(text) {
     let msg;
     try { msg = JSON.parse(text); } catch { return; }
+    if (process.env.ORBIS_TRACE) {
+      console.error('[trace recv]', msg.type, msg.envelope?.hdr?.k, msg.envelope?.hdr?.from, '->', msg.envelope?.hdr?.to, msg.code ?? '');
+    }
     if (msg.type === 'protocol.error') {
       this.#onEvent({ type: 'error', code: msg.code, message: msg.message });
-      return;
     }
     if (msg.type === 'v2.frame' && this.#channel) {
       const env = msg.envelope;
+      // ping 帧是保活载荷，不是 JSON 业务命令，忽略即可。
+      if (env.hdr?.k === 'ping') return;
       try {
         const plain = this.#channel.open(env);
-        if (plain) this.#onEvent({ type: 'frame', envelope: env, payload: JSON.parse(plain.toString()) });
+        if (plain) {
+          let payload;
+          try { payload = JSON.parse(plain.toString()); } catch { payload = { raw: plain.toString('hex').slice(0, 64) }; }
+          this.#onEvent({ type: 'frame', envelope: env, payload });
+        }
       } catch (e) {
         this.#onEvent({ type: 'error', code: 'decrypt_failed', message: e.message });
       }
@@ -120,11 +162,17 @@ export class OrbisDeviceClient {
 
   #waitFor(type) {
     return new Promise((resolve, reject) => {
-      const t = setTimeout(() => reject(new Error(`timeout waiting ${type}`)), 10000);
+      const t = setTimeout(() => reject(new Error(`timeout waiting ${type}`)), 15000);
       const list = this.#pending.get(type) ?? [];
       list.push((m) => { clearTimeout(t); resolve(m); });
       this.#pending.set(type, list);
     });
+  }
+
+  async #waitForPairFrame() {
+    const msg = await this.#waitFor('v2.frame');
+    if (msg.envelope?.hdr?.k !== 'pair') throw new Error(`expected pair frame, got ${msg.envelope?.hdr?.k}`);
+    return msg.envelope;
   }
 
   async #waitForHandshake(expected) {
@@ -135,34 +183,20 @@ export class OrbisDeviceClient {
   }
 
   #sendPlain(kind, body) {
-    const hdr = {
-      k: kind, room: this.#hostId, from: this.#deviceId, to: this.#hostId, n: 0,
-    };
+    const hdr = { k: kind, room: this.#hostId, from: this.#deviceId, to: this.#hostId, n: 0 };
     this.#ws.send(JSON.stringify({
-      type: 'v2.frame',
+      type: 'v2.frame', protocolVersion: 19,
       envelope: { v: 2, hdr, ct: toB64(JSON.stringify(body)) },
     }));
   }
 
-  /** 发一条加密命令给 Host（payload 是业务 JSON，由 Host 端协议决定）。 */
   sendCommand(payload, channel = 'ctl') {
     if (!this.#channel) throw new Error('not ready');
     const n = ++this.#seq;
-    const hdr = {
-      k: 'data', room: this.#hostId, from: this.#deviceId, to: this.#hostId, n, ch: channel,
-    };
+    const hdr = { k: 'data', room: this.#hostId, from: this.#deviceId, to: this.#hostId, n, ch: channel };
     const env = this.#channel.seal(hdr, Buffer.from(JSON.stringify(payload)));
-    this.#ws.send(JSON.stringify({ type: 'v2.frame', envelope: env }));
+    this.#ws.send(JSON.stringify({ type: 'v2.frame', protocolVersion: 19, envelope: env }));
   }
 
   close() { this.#ws?.close(); }
-}
-
-/** pskRoot = HKDF(ss, PAIRING_SALT, "root|hostPub|devicePub")，ss = X25519(myPriv, hostPub)。 */
-function derivePskRootByHostPub(keyPair, hostPubRaw, psk) {
-  // 注意：pairing.derivePskRoot 的 salt 是固定 PAIRING_SALT，第三个参数 psk 是
-  // 一次性口令，进入 confirmKey 而非这里。pskRoot 只依赖 ss 与两个公钥。
-  // psk 参数保留在签名里以对齐二维码字段，实际在 HS 阶段由 Host 侧持有同一份。
-  const ss = deriveSharedSecret(privateKeyFromRaw(keyPair.privateRaw), hostPubRaw);
-  return derivePskRoot({ sharedSecret: ss, hostPublicRaw: hostPubRaw, devicePublicRaw: keyPair.publicRaw });
 }
