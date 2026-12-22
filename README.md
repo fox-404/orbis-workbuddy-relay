@@ -1,76 +1,85 @@
 # Orbis × WorkBuddy 云服务中继改造
 
-目标：把 [WGooold/Orbis](https://github.com/WGooold/Orbis) 的中继（Relay）换到 **WorkBuddy 云服务**，实现手机远程操控本机已配好中转站的 Codex 桌面端，不依赖局域网、不装 Tailscale/frp 之类额外软件。
+把 [WGooold/Orbis](https://github.com/WGooold/Orbis) 的中继换到 **WorkBuddy 云服务**：手机远程操控本机已配好中转站的 Codex 桌面端，无需同网络、不装 Tailscale/frp 等第三方软件。
 
-> 状态：**调研 + 可行性验证完成，改造代码见各子目录**。手机原生 App 一环存在鉴权硬约束，见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。
+上游 Orbis 为 MIT 许可；本项目保留改造代码与实测证据，不整体复制上游仓库（E2E/协议源码因互操作需要 vendored 到 `vendor/`，保留原许可）。
 
-## 一、结论速览
+## 需求与方案
 
-| 环节 | 可行性 | 说明 |
-| --- | --- | --- |
-| WorkBuddy 站点部署 Node WebSocket 服务 | ✅ | 实测通过，单端口、反代域名、WSS 长连接稳定 |
-| 云端 Relay 改造（裁剪状态依赖 + 云服务持久化） | ✅ | 代码在 [`relay/`](relay/) |
-| 电脑 Host 改造（自定义 relayUrl + 鉴权头） | ✅ | 代码在 [`host/`](host/) |
-| 手机原生 Orbis App 直连 WorkBuddy 站点 | ❌ | 硬编码 URL 拼接 + 无自定义 header，鉴权无解 |
-| 手机端可行替代 | ✅ | Web 控制台 / 改 App 源码重编译，见 [`docs/MOBILE_OPTIONS.md`](docs/MOBILE_OPTIONS.md) |
-
-## 二、关键实测证据
-
-用最小 WebSocket 探针部署到 WorkBuddy 站点（`node` + `ws`，监听 `PORT`、绑定 `0.0.0.0`），得到域名后逐项验证：
-
-**鉴权（WorkBuddy 站点对所有请求强制 sharecode）：**
-
-| 请求形式 | 结果 |
+| 要求 | 实现 |
 | --- | --- |
-| `https://域名/` 无 sharecode | 403 |
-| `https://域名/?sharecode=XXX` | 200 |
-| `wss://域名/v1/runtime?sharecode=XXX` | ✅ OPEN（路径在前、参数在后） |
-| `wss://域名/v1/runtime` + 头 `X-Share-Code: XXX` | ✅ OPEN |
-| `wss://域名/v1/runtime` + Cookie `__wb_rsc=...` | ✅ OPEN |
-| `wss://域名/v1/runtime` 无鉴权 | 403 |
-| 纯 sharecode 长连接 30 秒 | ✅ 保持 OPEN，心跳正常 |
+| 用 WorkBuddy 云服务中转、无需同网络 | 云端 Relay / 桥接部署为 WorkBuddy 站点（单端口 Node HTTP+WS，反代域名） |
+| 手机与电脑通信、不外接别的软件 | 手机浏览器打开 Web 控制台；鉴权靠网关 sharecode cookie（浏览器自动保存 30 天），无需装 App、无需 Tailscale |
+| 控制本机现有 Codex 桌面端 | 电脑端跑 Orbis Host（Node CLI，免编译），驱动已配中转站的 Codex Desktop |
 
-**原生 App 的致命拼接：**
+原生 Orbis App **无法**直连 WorkBuddy 站点（硬编码 URL 拼接 + 无自定义 header），完整分析见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。因此手机端采用 Web 控制台方案。
 
-`RelayClient.kt` 里 WebSocket 地址是 `${relayUrl.trimEnd('/')}/v1/device`，HTTP 是 `${relayUrl.toHttpBase()}/v1/pairings`，OkHttp 请求不带任何自定义 header。于是：
-
-- relayUrl 不带 sharecode → 拼出 `wss://域名/v1/device` → 403
-- relayUrl 带 sharecode → 拼出 `wss://域名?sharecode=XXX/v1/device`，参数被解析成 `XXX/v1/device` → 403
-
-6 种 URL 变体（fragment / 编码 / userinfo / 双斜杠 / 路径前缀 / 参数位置）全部实测，无解。详见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。
-
-## 三、目录结构
+## 架构
 
 ```
-.
-├── README.md                 本文件
-├── docs/
-│   ├── FINDINGS.md           完整实测证据链 + 硬约束分析
-│   ├── ARCHITECTURE.md       改造后架构与协议
-│   └── MOBILE_OPTIONS.md     手机端三条可行路径与代价
-├── relay/                    云端 Relay（WorkBuddy 站点版）
-│   ├── package.json
-│   ├── server.js             裁剪版：无 SQLite/APNs/MCP/STUN，云服务持久化
-│   └── README.md
-├── host/                     电脑端 Host 改造
-│   ├── config.example.json   relayUrl 指向 WorkBuddy 域名
-│   ├── patch/X-Share-Code.md Host 加鉴权头的改动点
-│   └── start-host.sh
-└── probe/                    最小 WebSocket 探针（可复现实测）
-    ├── package.json
-    └── server.js
+手机浏览器 ──HTTPS(带 sharecode cookie)──> WorkBuddy 站点
+   │                                          │
+   │                                   bridge/ 云端桥接
+   │                                   (简单 HTTP API + 设备侧 E2E 客户端)
+   │                                          │ WSS + Orbis E2E 协议 (v2.frame)
+   │                                          ▼
+   │                                   relay/ 云端 Relay（可选独立部署）
+   │                                          │
+   │                                          ▼
+   │                                   电脑 Host (Orbis Node CLI)
+   │                                          │
+   └──────────────────────────────────────────┘
+                                        本机 Codex Desktop
 ```
 
-## 四、快速复现实测
+## 目录
 
+| 目录 | 作用 | 验证状态 |
+| --- | --- | --- |
+| `probe/` | 最小 WebSocket 探针，复现 WorkBuddy 站点鉴权实测 | ✅ 已部署验证 |
+| `relay/` | 裁剪版云端 Relay（配对 + v2 帧零知识转发 + 云服务持久化/内存降级） | ✅ 端到端冒烟测试通过 |
+| `vendor/` | 从上游 vendored 的 E2E + protocol 源码（MIT），已修正 import 并可编译 | ✅ 编译 + 互操作测试通过 |
+| `bridge/` | 云端桥接：设备侧 E2E 客户端 + 手机浏览器 HTTP API + Web 控制台 | ✅ 服务与协议核心验证；真机联调待完成 |
+| `host/` | 电脑端 Host 配置与改造说明（relayUrl + `X-Share-Code` 头） | 配置说明齐全 |
+| `docs/` | 实测证据、架构、手机端方案 | 完整 |
+
+## 已验证的事实（详见 docs/FINDINGS.md）
+
+1. WorkBuddy 站点可部署 Node WebSocket 服务，WSS 长连接 30 秒稳定。
+2. 站点鉴权支持三种：`?sharecode=`、请求头 `X-Share-Code`、cookie `__wb_rsc`（`SameSite=None; Secure; 30天`）。**手机浏览器打开一次带 sharecode 的链接后 cookie 自动保存，后续同源请求自动带鉴权**——这是 Web 控制台方案的基石。
+3. Relay 端到端：配对码 → 设备凭据 → 双端 WS 认证 → v2 加密帧转发，全部跑通。
+4. Vendored E2E：配对接受 → MAC 验证 → pskRoot 一致 → HS 握手密钥一致 → 加密命令往返，全部跑通。
+5. 原生 App 拼接 6 种 URL 变体全部 403，无解。
+
+## 快速开始
+
+### 1. 本地验证 Relay
 ```bash
-cd probe
-npm install
-PORT=3000 node server.js
-# 部署到 WorkBuddy 站点后，用 docs/FINDINGS.md 里的脚本逐项验证鉴权
+cd relay && npm install
+ORBIS_RUNTIME_CREDENTIAL=test-secret PORT=3000 node server.js
+curl localhost:3000/healthz
 ```
 
-## 五、相关
+### 2. 本地验证桥接服务
+```bash
+npm install               # 根目录：ws / zod / marked / typescript
+npx tsc                   # 编译 vendor E2E 协议到 dist/
+PORT=3000 node bridge/server.js
+# 浏览器打开 http://localhost:3000/
+```
 
-- 上游 Orbis：https://github.com/WGooold/Orbis （MIT）
-- 本仓库为个人私有改造，仅保留改造代码与实测文档，不整体复制上游源码。
+### 3. 部署到 WorkBuddy 云服务
+- 用站点发布工具部署 `bridge/`（语言 node，入口 `bridge/server.js`，需一并把 `dist/` 和 `node_modules` 依赖纳入——见 `docs/DEPLOY.md`）。
+- 发布后得到 `https://域名/?sharecode=XXX`，手机打开这个链接即用控制台。
+- 持久化：激活云服务，建表 SQL 见 `relay/README.md`；endpoint/key 通过环境变量注入。
+
+## 完成度与边界（诚实说明）
+
+- ✅ Relay、鉴权、E2E 密码学、桥接服务骨架均已实测跑通。
+- ⚠️ `bridge/device-client.mjs` 的握手与业务命令已按上游协议实现并通过本地互操作测试，但**尚未与真实运行的 Orbis Host 做完整联调**（需要一台跑着 Host + Codex 的电脑配合）。`docs/COMMANDS.md` 记录了待核对的业务命令格式。
+- ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验。
+- 本项目是个人改造实验，非官方项目；上游升级后 vendored 协议需同步。
+
+## 许可
+
+改造代码 MIT；vendored 的 Orbis E2E/protocol 源码归上游作者所有（MIT），见各文件头注释与 `THIRD-PARTY-NOTICES.md`。

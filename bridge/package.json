@@ -1,0 +1,15 @@
+{
+  "name": "orbis-wb-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "云端桥接：用 Orbis E2E 协议连 Host，给手机浏览器提供简单 HTTP API",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.3",
+    "zod": "^4.1.12",
+    "marked": "18.0.5"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "orbis-workbuddy-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Orbis 改造：WorkBuddy 云服务中转 + 手机 Web 控制台远程操控本机 Codex",
+  "scripts": {
+    "start": "node bridge/server.js",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "marked": "^18.0.5",
+    "ws": "^8.18.3",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}
