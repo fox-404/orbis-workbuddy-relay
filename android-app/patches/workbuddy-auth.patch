@@ -1,0 +1,213 @@
+diff --git a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
+index 64de60f..91d460f 100644
+--- a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
++++ b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
+@@ -237,6 +237,11 @@ import kotlinx.serialization.json.jsonArray
+ import kotlinx.serialization.json.JsonArray
+ 
+ class MainActivity : ComponentActivity() {
++    companion object {
++        const val EXTRA_WORKBUDDY_SHARE_CODE = "orbis_share_code"
++        const val EXTRA_PAIRING_JSON = "orbis_pair_json"
++    }
++
+     private val externalImports: ExternalImportViewModel by viewModels()
+     private var openBotRequestToken by mutableIntStateOf(0)
+     private var openBotWorkbench by mutableStateOf(false)
+@@ -278,6 +283,10 @@ class MainActivity : ComponentActivity() {
+         if (savedInstanceState == null) {
+             consumeBotNotificationIntent(intent)
+             externalImports.receive(intent)
++            // WorkBuddy 云端分享码也可由外部 Intent 传入（与配对页输入框等价）
++            intent.getStringExtra(EXTRA_WORKBUDDY_SHARE_CODE)?.takeIf { it.isNotBlank() }?.let {
++                WorkBuddyRelayAuth.setShareCode(this, it)
++            }
+             Thread { purgeRetiredVoiceCleanupCredentials(applicationContext) }.start()
+         }
+         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+@@ -1439,9 +1448,14 @@ private fun PairingScreen(
+     onOpenImports: () -> Unit = {},
+ ) {
+     val palette = LocalOrbisPalette.current
++    val context = LocalContext.current
++    val initialPairJson = remember {
++        (context as? android.app.Activity)?.intent?.getStringExtra(MainActivity.EXTRA_PAIRING_JSON).orEmpty()
++    }
+     var scannerOpen by remember { mutableStateOf(false) }
+-    var manualOpen by remember { mutableStateOf(false) }
+-    var manualCode by remember { mutableStateOf("") }
++    var manualOpen by remember { mutableStateOf(initialPairJson.isNotEmpty()) }
++    var manualCode by remember { mutableStateOf(initialPairJson) }
++    var shareCode by remember { mutableStateOf(WorkBuddyRelayAuth.shareCode) }
+     var validationError by remember { mutableStateOf<String?>(null) }
+     val chevronRotation by animateFloatAsState(if (manualOpen) 180f else 0f,
+         tween(InteractionMotion.duration(InteractionMotion.Selection)), label = "pairing-manual-chevron")
+@@ -1495,7 +1509,31 @@ private fun PairingScreen(
+                 Text(L10n.tr("连接你的电脑"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+                 InlineInfoButton(L10n.tr("电脑端请前往 orbising.com 下载并激活 Orbis Host（完全免费），获取配对二维码后用 APP 扫描。"), L10n.tr("连接你的电脑"), "pairing-info")
+             }
+-            Spacer(Modifier.height(28.dp))
++            Spacer(Modifier.height(20.dp))
++            OutlinedTextField(
++                value = shareCode,
++                onValueChange = {
++                    shareCode = it
++                    WorkBuddyRelayAuth.setShareCode(context, it)
++                },
++                modifier = Modifier.fillMaxWidth().semantics {
++                    contentDescription = L10n.tr("WorkBuddy 云端分享码")
++                },
++                label = { Text(L10n.tr("WorkBuddy 云端分享码（可选）")) },
++                placeholder = { Text(L10n.tr("使用 WorkBuddy 站点中转时填写")) },
++                supportingText = {
++                    Text(L10n.tr("仅对 *.app.workbuddy.host 生效，普通 Orbis 中继留空"))
++                },
++                singleLine = true,
++                enabled = !pairingInProgress,
++                keyboardOptions = KeyboardOptions(
++                    capitalization = KeyboardCapitalization.None,
++                    autoCorrectEnabled = false,
++                    keyboardType = KeyboardType.Ascii,
++                ),
++                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
++            )
++            Spacer(Modifier.height(12.dp))
+             NeumorphActionButton(
+                 onClick = {
+                     validationError = null
+diff --git a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+index d8a5208..7cba86e 100644
+--- a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
++++ b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+@@ -84,9 +84,11 @@ internal fun parsePairingQrPayload(raw: String): PairingDetails? {
+     val payload = runCatching {
+         pairingJson.decodeFromString<PairingQrPayload>(raw.trim())
+     }.getOrNull() ?: return null
+-    if (payload.version != 1 || !isSupportedRelayUrl(payload.relayUrl)) return null
++    val (relayUrl, shareCode) = WorkBuddyRelayAuth.normalizeRelayUrl(payload.relayUrl)
++    if (payload.version != 1 || !isSupportedRelayUrl(relayUrl)) return null
+     if (!payload.code.matches(Regex("^[A-Z0-9_-]{4,128}$"))) return null
+-    return PairingDetails(payload.relayUrl.trim(), payload.code.trim())
++    if (!shareCode.isNullOrEmpty()) WorkBuddyRelayAuth.shareCode = shareCode
++    return PairingDetails(relayUrl.trim(), payload.code.trim())
+ }
+ 
+ /**
+@@ -103,21 +105,24 @@ data class PairingQrV2(
+     val psk: String,
+     val exp: Long,
+     val lan: List<LanEndpoint> = emptyList(),
++    val shareCode: String? = null,
+ )
+ 
+ internal fun parsePairingQrV2(raw: String): PairingQrV2? {
+     val payload = runCatching {
+         pairingJson.decodeFromString<PairingQrV2Payload>(raw.trim())
+     }.getOrNull() ?: return null
+-    if (payload.v != 2 || !isSupportedRelayUrl(payload.relayUrl)) return null
++    val (relayUrl, urlShareCode) = WorkBuddyRelayAuth.normalizeRelayUrl(payload.relayUrl)
++    if (payload.v != 2 || !isSupportedRelayUrl(relayUrl)) return null
+     if (!payload.code.matches(Regex("^[A-Z0-9_-]{4,128}$"))) return null
+     val materialOk = runCatching {
+         Crypto.fromBase64UrlFixed(payload.hostPub, Crypto.X25519_KEY_BYTES, "hostPub")
+         Crypto.fromBase64UrlFixed(payload.psk, Crypto.SYMMETRIC_KEY_BYTES, "psk")
+     }.isSuccess
+     if (!materialOk) return null
++    val code = payload.shareCode?.takeIf(String::isNotBlank) ?: urlShareCode
+     return PairingQrV2(
+-        relayUrl = payload.relayUrl.trim(),
++        relayUrl = relayUrl.trim(),
+         code = payload.code.trim(),
+         hostId = payload.hostId.trim(),
+         hostName = payload.hostName,
+@@ -125,6 +130,7 @@ internal fun parsePairingQrV2(raw: String): PairingQrV2? {
+         psk = payload.psk,
+         exp = payload.exp,
+         lan = payload.lan.filter { it.url() != null }.distinct().take(16),
++        shareCode = code,
+     )
+ }
+ 
+@@ -139,6 +145,7 @@ private data class PairingQrV2Payload(
+     val psk: String,
+     val exp: Long,
+     val lan: List<LanEndpoint> = emptyList(),
++    val shareCode: String? = null,
+ )
+ 
+ /** Returns the rejection reason, or null once the payload started pairing. */
+diff --git a/android/app/src/main/java/com/orbising/orbis/RelayClient.kt b/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
+index 08a9bdb..82f284f 100644
+--- a/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
++++ b/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
+@@ -148,6 +148,7 @@ private class E2eSession(val options: E2eConnectOptions) {
+ 
+ class RelayClient internal constructor(
+     private val http: OkHttpClient = OkHttpClient.Builder()
++        .withWorkBuddyAuth()
+         .pingInterval(30, TimeUnit.SECONDS)
+         .build(),
+     private val json: Json = Json { ignoreUnknownKeys = true },
+@@ -312,13 +313,17 @@ class RelayClient internal constructor(
+     }
+ 
+     suspend fun pair(relayUrl: String, code: String, deviceName: String): DeviceCredential = withContext(Dispatchers.IO) {
+-        requireSupportedRelay(relayUrl)
++        val (cleanUrl, embeddedShareCode) = WorkBuddyRelayAuth.normalizeRelayUrl(relayUrl)
++        if (!embeddedShareCode.isNullOrEmpty() && WorkBuddyRelayAuth.shareCode.isEmpty()) {
++            WorkBuddyRelayAuth.shareCode = embeddedShareCode
++        }
++        requireSupportedRelay(cleanUrl)
+         val body = buildJsonObject {
+             put("code", code.trim())
+             put("deviceName", deviceName.trim())
+         }.toString().toRequestBody("application/json".toMediaType())
+         val request = Request.Builder()
+-            .url("${relayUrl.toHttpBase()}/v1/pairings")
++            .url("${cleanUrl.toHttpBase()}/v1/pairings")
+             .post(body)
+             .build()
+         http.newCall(request).execute().use { response ->
+@@ -334,7 +339,7 @@ class RelayClient internal constructor(
+                 error(message)
+             }
+             val paired = json.decodeFromString<PairingResponse>(response.body?.string().orEmpty())
+-            DeviceCredential(relayUrl.trimEnd('/'), paired.deviceId, paired.credential)
++            DeviceCredential(cleanUrl.trimEnd('/'), paired.deviceId, paired.credential)
+         }
+     }
+ 
+@@ -406,6 +411,11 @@ class RelayClient internal constructor(
+         // f822ef9 起正是如此，整整一个 E2E 层没接上）。改成必填后，漏传是编译错误。
+         e2eOptions: E2eConnectOptions,
+     ) {
++        val (cleanUrl, embeddedShareCode) = WorkBuddyRelayAuth.normalizeRelayUrl(device.relayUrl)
++        if (!embeddedShareCode.isNullOrEmpty() && WorkBuddyRelayAuth.shareCode.isEmpty()) {
++            WorkBuddyRelayAuth.shareCode = embeddedShareCode
++        }
++        val device = if (cleanUrl == device.relayUrl) device else device.copy(relayUrl = cleanUrl)
+         requireSupportedRelay(device.relayUrl)
+         var staleLan: LanTransport? = null
+         var staleP2p: SessionP2pTransport? = null
+diff --git a/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt b/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt
+index bdf771f..5039bd3 100644
+--- a/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt
++++ b/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt
+@@ -136,6 +136,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application)
+     val pairingInProgress: StateFlow<Boolean> = pairingProgress
+ 
+     init {
++        WorkBuddyRelayAuth.init(application)
+         migrateLegacyPairing()
+         val stored = pairings.hosts()
+         // Preserve single-Host migration before any connection's IO hydration reads the stores.
+@@ -309,6 +310,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application)
+                     pairingErrors.value = L10n.tr("配对二维码已过期，请在电脑上重新生成（配对窗口只有几分钟）")
+                     return@launch
+                 }
++                if (!qr.shareCode.isNullOrEmpty()) {
++                    WorkBuddyRelayAuth.setShareCode(getApplication(), qr.shareCode)
++                }
+                 val relay = RelayClient()
+                 val paired = runCatching { relay.pair(relayUrl.trim(), code, Build.MODEL) }.getOrElse { error ->
+                     pairingErrors.value = localizedError(error, L10n.tr("配对失败，请检查中继服务器地址、配对码和网络连接"))

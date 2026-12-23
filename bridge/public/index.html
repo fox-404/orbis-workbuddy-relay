@@ -2,133 +2,392 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Orbis 远程控制台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#3964FE">
+<title>Orbis · 远程控制台</title>
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
 <style>
-  :root { color-scheme: light dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: #f5f5f7; color: #1c1c1e; }
-  @media (prefers-color-scheme: dark) { body { background: #111; color: #eee; } }
-  header { padding: 14px 16px; font-weight: 600; border-bottom: 1px solid #ccc8; display:flex; justify-content:space-between; align-items:center; }
-  #status { font-size: 12px; font-weight: 400; opacity: .7; }
-  .wrap { padding: 12px 16px 90px; }
-  textarea, input { width: 100%; padding: 10px; border: 1px solid #aaa8; border-radius: 8px; background: transparent; color: inherit; font: inherit; }
-  textarea { min-height: 90px; resize: vertical; }
-  button { padding: 10px 16px; border: 0; border-radius: 8px; background: #0a84ff; color: #fff; font: inherit; font-weight: 600; }
-  button:disabled { opacity: .4; }
-  .card { background: #fff8; border: 1px solid #ccc6; border-radius: 10px; padding: 12px; margin: 12px 0; }
-  @media (prefers-color-scheme: dark) { .card { background: #1c1c1e; } }
-  .events { white-space: pre-wrap; word-break: break-word; font: 13px/1.5 ui-monospace, monospace; }
-  .ev { border-left: 3px solid #0a84ff; padding: 4px 8px; margin: 6px 0; background: #0a84ff10; border-radius: 4px; }
-  .ev.error { border-color: #ff3b30; background: #ff3b3010; }
-  .hint { font-size: 12px; opacity: .65; }
-  #composer { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 8px; padding: 10px 12px; background: #f5f5f7ee; border-top: 1px solid #ccc8; }
-  @media (prefers-color-scheme: dark) { #composer { background: #111e; } }
+  :root {
+    --blue: #3964FE; --blue-press: #2B52E6;
+    --bg: #FFFFFF; --card: #F7F7F8; --line: #E8E9ED;
+    --text: #1F2329; --text-2: #646A73; --text-3: #8F959E;
+    --danger: #E34D59; --ok: #2FA37A;
+    --shadow: 0 1px 2px rgba(16,24,40,.04);
+  }
+  :root[data-theme="dark"] {
+    --blue: #5A7DFF; --blue-press: #4B6FF0;
+    --bg: #18181A; --card: #242428; --line: #34343A;
+    --text: #EDEEF0; --text-2: #A0A5AE; --text-3: #777C85;
+    --danger: #F06A6A; --ok: #3CBF91;
+    --shadow: none;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
+  }
+  button, textarea, input { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; }
+  button:disabled { opacity: .45; cursor: default; }
+
+  header {
+    flex: none; display: flex; align-items: center; justify-content: space-between;
+    padding: calc(env(safe-area-inset-top) + 12px) 20px 12px;
+    border-bottom: 1px solid var(--line); background: var(--bg);
+  }
+  .brand { display: flex; align-items: baseline; gap: 10px; }
+  .brand b { color: var(--blue); font-size: 20px; letter-spacing: -.3px; font-weight: 700; }
+  .brand span { font-size: 12px; color: var(--text-3); }
+  .top-actions { display: flex; align-items: center; gap: 10px; }
+  .dot { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+  .dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+  .dot.on::before { background: var(--ok); box-shadow: 0 0 0 3px rgba(47,163,122,.14); }
+  .dot.busy::before { background: var(--blue); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .icon-btn { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: var(--text-2); }
+  .icon-btn:hover { background: var(--card); }
+  .icon-btn svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  main { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 16px 20px 24px; }
+  main::-webkit-scrollbar { width: 5px; }
+  main::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+
+  .pill {
+    width: 100%; padding: 12px 16px; border-radius: 999px; background: var(--card);
+    border: 1px solid var(--line); box-shadow: var(--shadow);
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    font-size: 14px; font-weight: 500; color: var(--text);
+  }
+  .pill:hover { border-color: var(--blue); color: var(--blue); }
+  .pill svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 2; }
+
+  .panel {
+    margin-top: 12px; padding: 16px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 16px;
+  }
+  .panel[hidden] { display: none; }
+  .panel h2 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+  .hint { font-size: 12.5px; color: var(--text-2); margin: 0 0 12px; }
+  .hint code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); padding: 1px 5px; border-radius: 4px; color: var(--blue); }
+  textarea {
+    width: 100%; min-height: 92px; padding: 11px 12px; resize: vertical;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; outline: none;
+  }
+  textarea:focus { border-color: var(--blue); }
+  .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .btn-primary { flex: 1; min-width: 110px; padding: 10px 16px; border-radius: 999px; background: var(--blue); color: #fff; font-weight: 600; font-size: 14px; }
+  .btn-primary:hover { background: var(--blue-press); }
+  .btn-ghost { padding: 10px 14px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-2); font-size: 13px; }
+  .btn-ghost:hover { color: var(--blue); border-color: var(--blue); }
+  .steps { margin: 12px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); }
+  .steps li { margin: 4px 0; }
+
+  .section-label { font-size: 12px; color: var(--text-3); margin: 22px 0 12px; }
+  #feed { display: flex; flex-direction: column; gap: 14px; }
+  .empty { color: var(--text-3); font-size: 13.5px; padding: 18px 0; }
+  .item { position: relative; }
+  .item .meta { font-size: 11.5px; color: var(--text-3); margin-bottom: 3px; display: flex; gap: 8px; align-items: center; }
+  .item .meta .tag { font-weight: 600; color: var(--blue); }
+  .item .body { white-space: pre-wrap; word-break: break-word; font-size: 14.5px; line-height: 1.72; }
+  .item.system .meta .tag { color: var(--text-3); }
+  .item.system .body { color: var(--text-2); font-size: 13px; }
+  .item.user .meta .tag { color: var(--text-3); }
+  .item.error { border-left: 3px solid var(--danger); padding-left: 10px; }
+  .item.error .meta .tag, .item.error .body { color: var(--danger); }
+  .item details { margin-top: 6px; }
+  .item summary { font-size: 12px; color: var(--text-3); cursor: pointer; }
+  .item pre { margin: 6px 0 0; padding: 8px 10px; background: var(--card); border-radius: 8px; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-x: auto; white-space: pre-wrap; word-break: break-word; color: var(--text-2); }
+
+  footer {
+    flex: none; padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
+    background: var(--bg); border-top: 1px solid var(--line);
+  }
+  .quick { display: flex; gap: 8px; overflow-x: auto; padding: 0 2px 8px; scrollbar-width: none; }
+  .quick::-webkit-scrollbar { display: none; }
+  .quick button {
+    flex: none; padding: 5px 11px; border-radius: 999px; background: var(--card);
+    color: var(--text-2); font-size: 12px; border: 1px solid var(--line);
+  }
+  .quick button:hover { color: var(--blue); border-color: var(--blue); }
+  .composer {
+    display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 16px;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 26px; box-shadow: var(--shadow);
+  }
+  .composer:focus-within { border-color: var(--blue); }
+  .composer input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; font-size: 15px; padding: 8px 0; }
+  .composer input::placeholder { color: var(--text-3); }
+  .send { width: 38px; height: 38px; flex: none; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; }
+  .send:hover { background: var(--blue-press); }
+  .send svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  .disclaimer { text-align: center; font-size: 11px; color: var(--text-3); margin-top: 6px; }
+
+  #toast {
+    position: fixed; left: 50%; bottom: 110px; transform: translateX(-50%) translateY(8px);
+    background: rgba(31,35,41,.9); color: #fff; padding: 8px 16px; border-radius: 999px;
+    font-size: 13px; opacity: 0; pointer-events: none; transition: .2s; z-index: 9; max-width: 90vw;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  @media (max-width: 380px) { header, main { padding-left: 14px; padding-right: 14px; } }
 </style>
 </head>
 <body>
-<header>Orbis 远程控制台 <span id="status">未连接</span></header>
-<div class="wrap">
-  <div class="card">
-    <div class="hint">粘贴电脑端 <code>orbis pair</code> 打印的二维码文本（JSON），连接本机 Codex。</div>
-    <textarea id="qr" placeholder='{"v":2,"relayUrl":"wss://...","code":"...","psk":"..."}'></textarea>
-    <button id="connect" style="margin-top:8px">配对连接</button>
-    <button id="reconnect" style="margin-top:8px;margin-left:8px;background:#34c759">重连已配对主机</button>
+<header>
+  <div class="brand"><b>Orbis</b><span>远程控制台</span></div>
+  <div class="top-actions">
+    <span id="status" class="dot">未连接</span>
+    <button id="themeBtn" class="icon-btn" title="切换深浅色" aria-label="切换深浅色">
+      <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+    </button>
   </div>
-  <div class="card">
-    <div class="hint">来自 Codex 的事件 / 输出：</div>
-    <div id="events" class="events">（暂无）</div>
+</header>
+
+<main id="main">
+  <button id="reconnect" class="pill">
+    <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg>
+    <span>连接已配对主机</span>
+  </button>
+
+  <section id="pairPanel" class="panel" hidden>
+    <h2>新设备配对</h2>
+    <p class="hint">在电脑端运行 <code>orbis pair</code>，把打印的二维码 JSON 文本粘到下面完成首次配对；之后点上方按钮即可直接重连。</p>
+    <textarea id="qr" spellcheck="false" placeholder='{"v":2,"relayUrl":"wss://...","code":"...","hostId":"...","hostPub":"...","psk":"...","exp":...}'></textarea>
+    <div class="row">
+      <button id="connect" class="btn-primary">配对连接</button>
+      <button id="copyLink" class="btn-ghost">复制访问链接</button>
+    </div>
+    <ol class="steps">
+      <li>电脑端常驻 Host 已连接云端 Relay，且本机已保存配对凭据。</li>
+      <li>手机打开带 <code>?sharecode=</code> 的链接一次，浏览器自动保存鉴权 30 天。</li>
+      <li>二维码含端到端密钥，仅用于首次配对，请勿转发。</li>
+    </ol>
+  </section>
+
+  <div class="section-label">会话与事件</div>
+  <div id="feed"><div class="empty">尚未连接。点击上方「连接已配对主机」开始。</div></div>
+</main>
+
+<footer>
+  <div class="quick">
+    <button data-cmd="catalog">历史会话</button>
+    <button data-cmd="new">新建对话</button>
+    <button data-cmd="status">会话状态</button>
+    <button data-cmd="raw">粘贴协议 JSON</button>
   </div>
-</div>
-<div id="composer">
-  <input id="msg" placeholder="给 Codex 发消息…" disabled>
-  <button id="send" disabled>发送</button>
-</div>
+  <div class="composer">
+    <input id="msg" placeholder="给 Codex 发消息…" disabled autocomplete="off">
+    <button id="send" class="send" disabled aria-label="发送">
+      <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+    </button>
+  </div>
+  <div class="disclaimer">端到端加密中继 · 请仔细核对执行结果</div>
+</footer>
+<div id="toast"></div>
+
 <script>
-let lastTs = 0, connected = false;
 const $ = (id) => document.getElementById(id);
 const sharecode = new URLSearchParams(location.search).get('sharecode') || '';
+let lastTs = 0, connected = false, reqId = 1;
+let streamItem = null, streamRole = null;
 
-$('connect').onclick = async () => {
-  const qrText = $('qr').value.trim();
-  if (!qrText) return alert('请先粘贴二维码文本');
-  $('connect').disabled = true; $('status').textContent = '连接中…';
-  try {
-    const r = await fetch('/api/connect?sharecode=' + encodeURIComponent(sharecode), {
-      method: 'POST', headers: {'content-type':'application/json'},
-      body: JSON.stringify({ qrText }),
-    });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || '连接失败');
-    connected = true; $('status').textContent = '已连接';
-    $('msg').disabled = false; $('send').disabled = false;
-  } catch (e) { $('status').textContent = '连接失败'; alert(e.message); }
-  $('connect').disabled = false;
-};
+function toast(text) {
+  const el = $('toast'); el.textContent = text; el.classList.add('show');
+  clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('show'), 2400);
+}
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem('orbis-theme', theme); } catch {}
+}
+setTheme(localStorage.getItem('orbis-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('themeBtn').onclick = () => setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 
-$('reconnect').onclick = async () => {
-  $('reconnect').disabled = true; $('status').textContent = '重连中…';
-  try {
-    const r = await fetch('/api/reconnect?sharecode=' + encodeURIComponent(sharecode), { method: 'POST' });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || '重连失败');
-    connected = true; $('status').textContent = '已连接（E2E）';
-    $('msg').disabled = false; $('send').disabled = false;
-  } catch (e) { $('status').textContent = '重连失败'; alert(e.message); }
-  $('reconnect').disabled = false;
-};
+function setStatus(text, cls = '') { $('status').textContent = text; $('status').className = 'dot' + (cls ? ' ' + cls : ''); }
+function setConnected(flag) {
+  connected = flag;
+  $('msg').disabled = !flag; $('send').disabled = !flag;
+  setStatus(flag ? '已连接' : '未连接', flag ? 'on' : '');
+}
 
-let reqId = 1;
-$('send').onclick = async () => {
-  const text = $('msg').value.trim(); if (!text) return;
-  // 纯 JSON 视为协议命令，其它文本作为聊天消息发给 Codex
-  let payload;
-  if (text.startsWith('{')) {
-    try { payload = JSON.parse(text); } catch { payload = null; }
+function itemNode(tagText, cls = '') {
+  const feed = $('feed');
+  if (feed.querySelector('.empty')) feed.innerHTML = '';
+  const div = document.createElement('div');
+  div.className = 'item ' + cls;
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = tagText;
+  const t = document.createElement('span'); t.textContent = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  meta.append(tag, t);
+  const body = document.createElement('div'); body.className = 'body';
+  div.append(meta, body);
+  feed.appendChild(div);
+  while (feed.children.length > 200) feed.removeChild(feed.firstChild);
+  $('main').scrollTop = $('main').scrollHeight;
+  return { div, body };
+}
+
+function addText(tagText, text, cls = '', detail = null) {
+  const { div, body } = itemNode(tagText, cls);
+  body.textContent = text;
+  if (detail) {
+    const d = document.createElement('details');
+    d.innerHTML = '<summary>协议详情</summary>';
+    const pre = document.createElement('pre');
+    pre.textContent = JSON.stringify(detail, null, 2);
+    d.appendChild(pre); div.appendChild(d);
   }
-  if (!payload) {
-    payload = {
-      type: 'runtime.command', protocolVersion: 19,
-      runtimeId: 'codex', commandId: 'cmd-' + (reqId++),
-      command: { type: 'user_message', text, messageId: 'msg-' + Date.now() },
-    };
+}
+
+function contentText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((c) => c?.text ?? '').join('');
+  return '';
+}
+
+function handleEvent(e) {
+  const inner = e.payload?.event ?? e.payload;
+  if (e.type === 'error') { streamItem = null; return addText('错误', e.message || e.code || '未知错误', 'error', e.payload); }
+  if (e.type === 'ready') { setConnected(true); return addText('状态', '端到端加密通道已建立', 'system'); }
+  if (e.type === 'disconnected') { setConnected(false); streamItem = null; return addText('状态', '连接已断开', 'system'); }
+  if (e.type === 'paired') return addText('状态', '配对凭据已保存', 'system');
+
+  if (!inner || typeof inner !== 'object') {
+    return addText(e.type || '事件', String(inner ?? e.message ?? ''), 'system');
   }
+  switch (inner.type) {
+    case 'message.started': {
+      const role = inner.role === 'user' ? '你' : 'Codex';
+      streamRole = inner.role;
+      streamItem = itemNode(role, role === 'user' ? 'user' : '');
+      break;
+    }
+    case 'message.delta': {
+      if (!streamItem || streamRole === 'user') streamItem = itemNode('Codex', '');
+      streamItem.body.textContent += inner.delta ?? '';
+      $('main').scrollTop = $('main').scrollHeight;
+      break;
+    }
+    case 'message.finished': {
+      const text = contentText(inner.message?.content);
+      if (streamItem) {
+        if (text && !streamItem.body.textContent) streamItem.body.textContent = text;
+        streamItem = null;
+      } else if (text) addText(inner.role === 'user' ? '你' : 'Codex', text, inner.role === 'user' ? 'user' : '');
+      break;
+    }
+    case 'turn.finished':
+      addText('状态', `回合结束（${inner.outcome ?? 'completed'}${inner.durationMs ? '，' + (inner.durationMs / 1000).toFixed(1) + 's' : ''}）`, 'system');
+      break;
+    case 'session.catalog.page': {
+      const sessions = inner.sessions ?? inner.entries ?? [];
+      const lines = sessions.slice(0, 15).map((s, i) => `${i + 1}. ${s.title || s.name || s.sessionId || JSON.stringify(s)}`);
+      addText('历史会话', lines.length ? `共 ${inner.totalSessions ?? sessions.length} 条：\n${lines.join('\n')}` : '暂无历史会话', 'system', inner);
+      break;
+    }
+    case 'session.activated':
+      addText('状态', `会话已激活：${inner.sessionId ?? ''}`, 'system');
+      break;
+    default:
+      addText(inner.type || e.type, JSON.stringify(inner).slice(0, 260), 'system', inner);
+  }
+}
+
+async function sendPayload(payload) {
+  if (!connected) return toast('请先连接已配对主机');
   const r = await fetch('/api/command', {
-    method: 'POST', headers: {'content-type':'application/json'},
+    method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ payload }),
   });
   const d = await r.json();
-  if (!r.ok) alert(d.error || '发送失败'); else $('msg').value = '';
+  if (!r.ok) toast(d.error || '发送失败');
+}
+
+function send() {
+  const text = $('msg').value.trim(); if (!text) return;
+  if (text.startsWith('{')) {
+    try { return sendPayload(JSON.parse(text)); } catch { return toast('JSON 格式有误'); }
+  }
+  addText('你', text, 'user');
+  $('msg').value = '';
+  return sendPayload({
+    type: 'runtime.command', protocolVersion: 19,
+    runtimeId: 'codex', commandId: 'cmd-' + (reqId++),
+    command: { type: 'user_message', text, messageId: 'msg-' + Date.now() },
+  });
+}
+$('send').onclick = send;
+$('msg').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+
+$('reconnect').onclick = async () => {
+  $('reconnect').disabled = true; setStatus('连接中…', 'busy');
+  try {
+    const r = await fetch('/api/reconnect?sharecode=' + encodeURIComponent(sharecode), { method: 'POST' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || '连接失败');
+    setConnected(true); $('pairPanel').hidden = true; toast('已连接已配对主机');
+  } catch (e) {
+    setStatus('连接失败'); toast(e.message + '，可尝试新设备配对');
+    $('pairPanel').hidden = false;
+  } finally { $('reconnect').disabled = false; }
 };
+
+$('connect').onclick = async () => {
+  const qrText = $('qr').value.trim();
+  if (!qrText) return toast('请先粘贴二维码文本');
+  $('connect').disabled = true; setStatus('配对中…', 'busy');
+  try {
+    const r = await fetch('/api/connect?sharecode=' + encodeURIComponent(sharecode), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ qrText }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || '配对失败');
+    setConnected(true); $('pairPanel').hidden = true; toast('配对成功');
+  } catch (e) { setStatus('配对失败'); toast(e.message); }
+  finally { $('connect').disabled = false; }
+};
+
+$('copyLink').onclick = async () => {
+  try { await navigator.clipboard.writeText(location.href); toast('访问链接已复制'); }
+  catch { toast('请手动复制地址栏链接'); }
+};
+
+document.querySelectorAll('[data-cmd]').forEach((b) => {
+  b.onclick = () => {
+    const cmd = b.dataset.cmd;
+    if (cmd === 'raw') {
+      $('pairPanel').hidden = true;
+      toast('在输入框粘贴完整协议 JSON 发送');
+      $('msg').focus();
+      return;
+    }
+    const base = { type: 'runtime.command', protocolVersion: 19, runtimeId: 'codex', commandId: 'cmd-' + (reqId++) };
+    let payload;
+    if (cmd === 'catalog') {
+      payload = { ...base, command: { type: 'session.catalog.query', agentKind: null, archived: false } };
+    } else if (cmd === 'new') {
+      payload = { ...base, command: { type: 'session.activate', target: { type: 'new', agentKind: 'codex' } } };
+    } else {
+      payload = { ...base, command: { type: 'session.list' } };
+    }
+    if (connected) sendPayload(payload); else { $('msg').value = JSON.stringify(payload); toast('连接后可发送，已填入输入框'); }
+  };
+});
 
 async function poll() {
   try {
     const r = await fetch('/api/events?since=' + lastTs);
-    const d = await r.json();
-    if (d.events?.length) {
-      const box = $('events');
-      if (box.textContent === '（暂无）') box.textContent = '';
-      for (const e of d.events) {
-        lastTs = Math.max(lastTs, e.ts);
-        const div = document.createElement('div');
-        div.className = 'ev' + (e.type === 'error' ? ' error' : '');
-        const inner = e.payload?.event ?? e.payload;
-        if (inner?.type === 'message.delta' || inner?.type === 'message.finished') {
-          div.textContent = `[${inner.role ?? (inner.type === 'message.delta' ? 'assistant' : '')}] ` +
-            (inner.delta ?? (inner.message?.content?.map(c => c.text ?? '').join('') || ''));
-        } else if (inner?.type === 'message.started' || inner?.type === 'turn.finished' || inner?.type === 'turn.started') {
-          div.textContent = `[${inner.type}] ${inner.outcome ?? ''}`;
-        } else {
-          div.textContent = `[${e.type}] ` + (e.payload ? JSON.stringify(e.payload).slice(0, 200) : (e.message || e.code || ''));
-        }
-        box.appendChild(div);
-      }
-      box.scrollTop = box.scrollHeight;
+    if (r.ok) {
+      const d = await r.json();
+      for (const e of d.events || []) { lastTs = Math.max(lastTs, e.ts); handleEvent(e); }
     }
   } catch {}
   setTimeout(poll, 1500);
 }
 poll();
+fetch('/api/health').then((r) => r.json()).then((d) => { if (d.connected) setConnected(true); }).catch(() => {});
 </script>
 </body>
 </html>

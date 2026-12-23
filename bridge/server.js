@@ -30,6 +30,17 @@ const readBody = (req) => new Promise((resolve, reject) => {
   req.on('error', reject);
 });
 
+// 网关 sharecode 三种入口兜底：query / X-Share-Code 头 / __wb_rsc cookie。
+const parseCookies = (header = '') => Object.fromEntries(
+  String(header).split(';').map((s) => s.trim().split('='))
+    .filter((p) => p.length === 2).map(([k, v]) => {
+      try { return [k, decodeURIComponent(v)]; } catch { return [k, v]; }
+    }),
+);
+const shareCodeOf = (req, url, bodyShareCode = '') => url.searchParams.get('sharecode')
+  || req.headers['x-share-code'] || parseCookies(req.headers.cookie)['__wb_rsc']
+  || bodyShareCode || '';
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? '/', 'http://relay.invalid');
@@ -55,13 +66,13 @@ const server = createServer(async (req, res) => {
         events.push({ ...e, ts: Date.now() });
         if (events.length > 500) events.shift();
       });
-      const shareCode = url.searchParams.get('sharecode') ?? body.sharecode ?? '';
+      const shareCode = shareCodeOf(req, url, body.sharecode ?? '');
       const headers = shareCode ? { 'X-Share-Code': shareCode } : {};
       await client.connect(body.qrText, { headers, deviceName: body.deviceName ?? 'WorkBuddy Web' });
       return json(res, 200, { connected: true, mode: 'paired' });
     }
     if (p === '/api/reconnect' && req.method === 'POST') {
-      const shareCode = url.searchParams.get('sharecode') ?? '';
+      const shareCode = shareCodeOf(req, url);
       const headers = shareCode ? { 'X-Share-Code': shareCode } : {};
       events = [];
       client?.close();

@@ -9,10 +9,10 @@
 | 要求 | 实现 |
 | --- | --- |
 | 用 WorkBuddy 云服务中转、无需同网络 | 云端 Relay / 桥接部署为 WorkBuddy 站点（单端口 Node HTTP+WS，反代域名） |
-| 手机与电脑通信、不外接别的软件 | 手机浏览器打开 Web 控制台；鉴权靠网关 sharecode cookie（浏览器自动保存 30 天），无需装 App、无需 Tailscale |
+| 手机与电脑通信、不外接别的软件 | 两条路径：① 原生 Android App（打 `android-app/` 补丁，带 `X-Share-Code` 头直连云端 Relay）；② 手机浏览器打开 Web 控制台，鉴权靠网关 sharecode cookie（自动保存 30 天）。均无需 Tailscale/frp |
 | 控制本机现有 Codex 桌面端 | 电脑端跑 Orbis Host（Node CLI，免编译），驱动已配中转站的 Codex Desktop |
 
-原生 Orbis App **无法**直连 WorkBuddy 站点（硬编码 URL 拼接 + 无自定义 header），完整分析见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。因此手机端采用 Web 控制台方案。
+上游原生 Orbis App 未改造时**无法**直连 WorkBuddy 站点（硬编码 URL 拼接 + 无自定义 header），原始分析见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。现已按方案 A 补齐最小 Android 补丁，原生 App 与 Web 控制台两种手机端均可用。
 
 ## 架构
 
@@ -41,6 +41,7 @@
 | `vendor/` | 从上游 vendored 的 E2E + protocol 源码（MIT），已修正 import 并可编译 | ✅ 编译 + 互操作测试通过 |
 | `bridge/` | 云端桥接：设备侧 E2E 客户端 + 手机浏览器 HTTP API + Web 控制台 | ✅ 服务与协议核心验证；真机联调待完成 |
 | `host/` | 电脑端 Host 配置与改造说明（relayUrl + `X-Share-Code` 头） | 配置说明齐全 |
+| `android-app/` | 原生 Android App 最小鉴权补丁（Kotlin + 一键应用脚本 + 构建说明） | APK 构建成功，联调见 `docs/ANDROID-TEST.md` |
 | `docs/` | 实测证据、架构、手机端方案 | 完整 |
 
 ## 已验证的事实（详见 docs/FINDINGS.md）
@@ -49,7 +50,7 @@
 2. 站点鉴权支持三种：`?sharecode=`、请求头 `X-Share-Code`、cookie `__wb_rsc`（`SameSite=None; Secure; 30天`）。**手机浏览器打开一次带 sharecode 的链接后 cookie 自动保存，后续同源请求自动带鉴权**——这是 Web 控制台方案的基石。
 3. Relay 端到端：配对码 → 设备凭据 → 双端 WS 认证 → v2 加密帧转发，全部跑通。
 4. Vendored E2E：配对接受 → MAC 验证 → pskRoot 一致 → HS 握手密钥一致 → 加密命令往返，全部跑通。
-5. 原生 App 拼接 6 种 URL 变体全部 403，无解。
+5. 未改造的原生 App 拼接 6 种 URL 变体全部 403；通过 `android-app/` 补丁注入 `X-Share-Code` 头后已解决。
 
 ## 快速开始
 
@@ -80,7 +81,8 @@ PORT=3000 node bridge/server.js
 - ✅ **两项核心功能已实测通过（详见 `docs/TEST-RESULTS.md`）**：历史对话读取（`session.catalog.query` 读到 11 条真实 Codex 历史 + `session.activate` 恢复指定会话）、新对话发起（`session.activate` + `target.type: "new"` 创建真实会话）。
 - ✅ **聊天文本收发已实测通过**：`runtime.command` + `user_message` 发出后，Codex 经中转站真实回复「收到」，完整 `turn.started` / `message.delta` / `message.finished` / `turn.finished` 事件流到达客户端；临时网页可直接输入文字发消息。
 - 客户端已复用上游 `EnvelopeReassembler` 处理 `piece` 分片帧，避免大消息 AEAD 误判。
-- ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验。
+- ✅ **原生 Android App 已实测打通（详见 `docs/ANDROID-TEST.md`）**：`android-app/` 补丁后的 App 通过 `X-Share-Code` 连入云端 Relay，完整走通配对 → E2E HS 握手 → Relay/P2P/LAN 路径协商 → 业务命令与加密帧双向收发，UI 正常进入主机主页。
+- ✅ 手机 Web 控制台已升级为参考 DeepSeek App 的深浅双主题连续消息流界面，并补齐 `__wb_rsc` cookie / `X-Share-Code` / `?sharecode=` 三种鉴权入口兜底。
 - 本项目是个人改造实验，非官方项目；上游升级后 vendored 协议需同步。
 
 ## 许可
