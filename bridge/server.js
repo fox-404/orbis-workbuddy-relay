@@ -67,13 +67,18 @@ const server = createServer(async (req, res) => {
         if (events.length > 500) events.shift();
       });
       const shareCode = shareCodeOf(req, url, body.sharecode ?? '');
-      const headers = shareCode ? { 'X-Share-Code': shareCode } : {};
+      // 控制台与云端 Relay 可能是两个不同的 WorkBuddy 应用（各自 sharecode 不互通）
+      const relayCode = body.relayShareCode || process.env.ORBIS_RELAY_SHARE_CODE || shareCode;
+      const headers = relayCode ? { 'X-Share-Code': relayCode } : {};
       await client.connect(body.qrText, { headers, deviceName: body.deviceName ?? 'WorkBuddy Web' });
       return json(res, 200, { connected: true, mode: 'paired' });
     }
     if (p === '/api/reconnect' && req.method === 'POST') {
-      const shareCode = shareCodeOf(req, url);
-      const headers = shareCode ? { 'X-Share-Code': shareCode } : {};
+      const body = await readBody(req);
+      const shareCode = shareCodeOf(req, url, body.sharecode ?? '');
+      const relayCode = body.relayShareCode || url.searchParams.get('relayShareCode')
+        || process.env.ORBIS_RELAY_SHARE_CODE || shareCode;
+      const headers = relayCode ? { 'X-Share-Code': relayCode } : {};
       events = [];
       client?.close();
       client = new OrbisDeviceClient((e) => {

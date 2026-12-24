@@ -20,6 +20,7 @@
 - 网关下发 `__wb_rsc` cookie（`SameSite=None; Secure; Max-Age=2592000`），浏览器自动保存 30 天。
 - 之后同源的 `/api/*` 请求自动带 cookie，无需在页面里处理 sharecode。
 - 页面把 `?sharecode=` 参数透传给 `/api/connect`（作为 `X-Share-Code` 头兜底）。
+- 若控制台与云端 Relay 是**两个不同的 WorkBuddy 应用**（sharecode 不互通），在配对页「云端 Relay 分享码」输入框填写 Relay 应用的分享码；也可在服务端注入环境变量 `ORBIS_RELAY_SHARE_CODE` 作为默认值。该值仅存于当次浏览器内存 / 服务端环境变量，不写入仓库或本地文件。
 
 ## 三、电脑端 Host
 
