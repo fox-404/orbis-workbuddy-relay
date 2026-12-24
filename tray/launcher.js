@@ -143,18 +143,12 @@ class Launcher {
   /** 派生极轻量看护进程；与 guard.js 互保，主进程异常退出后 3 秒内自动拉回。 */
   spawnGuard() {
     if (this.stopping) return;
-    const guardLock = path.join(HOME_ORBIS, 'tray-guard.lock');
-    try {
-      const old = Number(fs.readFileSync(guardLock, 'utf8').trim());
-      if (old && old !== process.pid && isPidAlive(old)) {
-        this.guardPid = old;
-        return;
-      }
-    } catch {}
+    // 由 guard.js 自己的 tray-guard.lock 做单实例裁决：避免主进程误判陈旧锁 PID 而不派生。
     const child = spawn(process.execPath, [path.join(__dirname, 'guard.js')], {
       cwd: __dirname, windowsHide: true, detached: true, stdio: 'ignore',
       execArgv: ['--max-old-space-size=32'],
     });
+    child.on('error', () => {});
     child.unref();
     this.guardPid = child.pid;
   }
@@ -210,9 +204,13 @@ class Launcher {
     if (this.stopping) return;
     this.stopping = true;
     clearInterval(this.timer);
-    if (this.guardPid) {
+    let guardPid = this.guardPid;
+    try {
+      guardPid = Number(fs.readFileSync(path.join(HOME_ORBIS, 'tray-guard.lock'), 'utf8').trim()) || guardPid;
+    } catch {}
+    if (guardPid) {
       try {
-        execFileSync('taskkill', ['/PID', String(this.guardPid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
+        execFileSync('taskkill', ['/PID', String(guardPid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
       } catch {}
       this.guardPid = null;
     }

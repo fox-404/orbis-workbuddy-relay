@@ -36,7 +36,9 @@
 
 单实例锁：`~/.orbis/tray.lock`（主进程）与 `~/.orbis/tray-guard.lock`（看护进程）。重复启动会自动退出，不会叠开多个托盘。通过托盘「退出后台」是**主动退出**，会先终止 guard 再释放锁，不会被自动拉回；任何其他方式导致进程消失均视为异常并自动恢复。
 
-内存基线（实测）：launcher 约 55 MB + guard 约 47 MB + Host 约 60~80 MB；无 Electron/WebView/Qt。
+内存基线（实测）：launcher 约 54 MB + guard 约 48 MB + Host 约 60~80 MB；无 Electron/WebView/Qt。看护诊断日志：`~/.orbis/guard.log`（记录启动与每次拉起）。
+
+自恢复实测（2026-12-24 23:23）：强杀 launcher PID 32056 → guard PID 3300 在 3 秒内拉起新 launcher PID 2396，`tray.lock` 自动更新，进程存活。
 
 ### 2.2 日常检查命令
 

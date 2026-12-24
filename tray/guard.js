@@ -12,7 +12,12 @@ const { spawn } = require('child_process');
 const HOME_ORBIS = path.join(os.homedir(), '.orbis');
 const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
 const GUARD_LOCK = path.join(HOME_ORBIS, 'tray-guard.lock');
+const GUARD_LOG = path.join(HOME_ORBIS, 'guard.log');
 const LAUNCHER = path.join(__dirname, 'launcher.js');
+
+function log(msg) {
+  try { fs.appendFileSync(GUARD_LOG, `[${new Date().toISOString()}] ${msg}\n`); } catch {}
+}
 
 function isPidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
@@ -30,9 +35,13 @@ function launch() {
     const child = spawn(process.execPath, [LAUNCHER], {
       cwd: __dirname, windowsHide: true, detached: true, stdio: 'ignore',
     });
+    child.on('error', (e) => log(`spawn error: ${e.message}`));
     child.unref();
-  } catch {}
+    log(`launch launcher pid=${child.pid}`);
+  } catch (e) { log(`launch failed: ${e.message}`) }
 }
+
+log(`guard started pid=${process.pid} launcher=${LAUNCHER}`);
 
 // 定时器不 unref：本进程必须常驻；3 秒一次 PID 检查，内存开销极小。
 setInterval(() => {
