@@ -8,9 +8,9 @@
  * 云端只做纯中转，不解密；E2E 全部在本机测试客户端里完成。
  */
 import WebSocket from 'ws';
-import { writeFile, readFile } from 'node:fs/promises';
+import { writeFile, readFile, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   decodePairingQrText,
   createDevicePairingSession,
@@ -25,7 +25,8 @@ import { EnvelopeReassembler } from '../lib/vendor/protocol/piece.js';
 
 const fromB64 = (s) => Buffer.from(s, 'base64url');
 const toB64 = (b) => Buffer.from(b).toString('base64url');
-const STATE_FILE = join(homedir(), '.orbis', 'web-test-client.json');
+const STATE_FILE = process.env.ORBIS_WEB_STATE_FILE || join(homedir(), '.orbis', 'web-test-client.json');
+let memoryState = null;
 
 export class OrbisDeviceClient {
   #ws;
@@ -52,8 +53,11 @@ export class OrbisDeviceClient {
     const psk = fromB64(qr.psk);
     const keyPair = generateX25519KeyPair();
 
+    // 单应用合并部署时，可选把设备侧请求指向进程内 Relay（ws://127.0.0.1:PORT），
+    // 避免经过网关自环与跨应用 sharecode 不一致的问题。
+    const relayWs = (opts.relayBase ?? qr.relayUrl).replace(/\/$/, '');
     // 1. 用配对码换管道凭据
-    const base = qr.relayUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:').replace(/\/$/, '');
+    const base = relayWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
     const headers = { ...(opts.headers ?? {}) };
     const pairingRes = await fetch(`${base}/v1/pairings`, {
       method: 'POST',
@@ -66,7 +70,7 @@ export class OrbisDeviceClient {
     this.#deviceId = deviceId;
 
     // 2. 连 Relay 的 /v1/device，先绑定监听再发帧
-    const url = `${qr.relayUrl.replace(/\/$/, '')}/v1/device`;
+    const url = `${relayWs}/v1/device`;
     this.#ws = new WebSocket(url, { headers });
     await new Promise((resolve, reject) => {
       this.#ws.once('open', resolve);
@@ -94,7 +98,13 @@ export class OrbisDeviceClient {
 
     // 配对成功后 pair 进程会立即退出；保存凭据供常驻 Host 启动后重连握手。
     this.#saveState = { relayUrl: qr.relayUrl, hostId: this.#hostId, deviceId, credential, pskRoot: toB64(session.pskRoot) };
-    await writeFile(STATE_FILE, JSON.stringify(this.#saveState, null, 2));
+    memoryState = this.#saveState;
+    try {
+      await mkdir(dirname(STATE_FILE), { recursive: true });
+      await writeFile(STATE_FILE, JSON.stringify(this.#saveState, null, 2));
+    } catch (e) {
+      console.warn('[orbis] state file not writable, keeping in memory:', e.message);
+    }
 
     // 4. 连接握手 HS1 → HS2 → HS3
     await this.#handshake(session.pskRoot);
@@ -102,11 +112,16 @@ export class OrbisDeviceClient {
 
   /** 用已保存的配对凭据重连常驻 Host，走 device.authenticate + HS1/2/3。 */
   async connectSaved(opts = {}) {
-    const state = JSON.parse(await readFile(STATE_FILE, 'utf8'));
+    let state = memoryState;
+    if (!state) {
+      try { state = JSON.parse(await readFile(STATE_FILE, 'utf8')); memoryState = state; }
+      catch { throw new Error('no saved pairing state; please pair first'); }
+    }
     this.#hostId = state.hostId;
     this.#deviceId = state.deviceId;
     const headers = { ...(opts.headers ?? {}) };
-    const url = `${state.relayUrl.replace(/\/$/, '')}/v1/device`;
+    const relayWs = (opts.relayBase ?? state.relayUrl).replace(/\/$/, '');
+    const url = `${relayWs}/v1/device`;
     this.#ws = new WebSocket(url, { headers });
     await new Promise((resolve, reject) => {
       this.#ws.once('open', resolve);

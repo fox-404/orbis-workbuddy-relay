@@ -77,12 +77,6 @@
     font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; outline: none;
   }
   textarea:focus { border-color: var(--blue); }
-  .field-input {
-    width: 100%; padding: 10px 12px; margin-bottom: 10px;
-    background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
-    font-size: 13.5px; color: var(--text); outline: none;
-  }
-  .field-input:focus { border-color: var(--blue); }
   .row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
   .btn-primary { flex: 1; min-width: 110px; padding: 10px 16px; border-radius: 999px; background: var(--blue); color: #fff; font-weight: 600; font-size: 14px; }
   .btn-primary:hover { background: var(--blue-press); }
@@ -159,7 +153,6 @@
   <section id="pairPanel" class="panel" hidden>
     <h2>新设备配对</h2>
     <p class="hint">在电脑端运行 <code>orbis pair</code>，把打印的二维码 JSON 文本粘到下面完成首次配对；之后点上方按钮即可直接重连。</p>
-    <input id="relayCode" class="field-input" placeholder="云端 Relay 分享码（与控制台不同时填写，留空则用本页分享码）" autocomplete="off" spellcheck="false">
     <textarea id="qr" spellcheck="false" placeholder='{"v":2,"relayUrl":"wss://...","code":"...","hostId":"...","hostPub":"...","psk":"...","exp":...}'></textarea>
     <div class="row">
       <button id="connect" class="btn-primary">配对连接</button>
@@ -330,10 +323,7 @@ $('msg').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventD
 $('reconnect').onclick = async () => {
   $('reconnect').disabled = true; setStatus('连接中…', 'busy');
   try {
-    const r = await fetch('/api/reconnect?sharecode=' + encodeURIComponent(sharecode), {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ relayShareCode: $('relayCode').value.trim() }),
-    });
+    const r = await fetch('/api/reconnect?sharecode=' + encodeURIComponent(sharecode), { method: 'POST' });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || '连接失败');
     setConnected(true); $('pairPanel').hidden = true; toast('已连接已配对主机');
@@ -350,7 +340,7 @@ $('connect').onclick = async () => {
   try {
     const r = await fetch('/api/connect?sharecode=' + encodeURIComponent(sharecode), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ qrText, relayShareCode: $('relayCode').value.trim() }),
+      body: JSON.stringify({ qrText }),
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || '配对失败');

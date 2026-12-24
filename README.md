@@ -8,7 +8,7 @@
 
 | 要求 | 实现 |
 | --- | --- |
-| 用 WorkBuddy 云服务中转、无需同网络 | 云端 Relay / 桥接部署为 WorkBuddy 站点（单端口 Node HTTP+WS，反代域名） |
+| 用 WorkBuddy 云服务中转、无需同网络 | **单个** WorkBuddy 应用 = 单端口 Node HTTP+WS，同时提供 Relay 与手机 Web 控制台，一个域名一个 sharecode |
 | 手机与电脑通信、不外接别的软件 | 两条路径：① 原生 Android App（打 `android-app/` 补丁，带 `X-Share-Code` 头直连云端 Relay）；② 手机浏览器打开 Web 控制台，鉴权靠网关 sharecode cookie（自动保存 30 天）。均无需 Tailscale/frp |
 | 控制本机现有 Codex 桌面端 | 电脑端跑 Orbis Host（Node CLI，免编译），驱动已配中转站的 Codex Desktop |
 
@@ -17,19 +17,18 @@
 ## 架构
 
 ```
-手机浏览器 ──HTTPS(带 sharecode cookie)──> WorkBuddy 站点
-   │                                          │
-   │                                   bridge/ 云端桥接
-   │                                   (简单 HTTP API + 设备侧 E2E 客户端)
-   │                                          │ WSS + Orbis E2E 协议 (v2.frame)
-   │                                          ▼
-   │                                   relay/ 云端 Relay（可选独立部署）
-   │                                          │
-   │                                          ▼
-   │                                   电脑 Host (Orbis Node CLI)
-   │                                          │
-   └──────────────────────────────────────────┘
-                                        本机 Codex Desktop
+                     同一个 WorkBuddy 应用（一个域名 + 一个 sharecode）
+                                    root server.js
+                 ┌────────────────────────┴────────────────────────┐
+                 │                                                 │
+     bridge/ Web 控制台                                    relay/ 云端 Relay
+  /、/api/* + 设备侧 E2E 客户端          ←进程内直连→      /v1/pairing-codes、/v1/pairings
+  手机浏览器(__wb_rsc cookie)                             /v1/runtime、/v1/device (WSS)
+                                                                    ▲
+  手机原生 App(X-Share-Code 头) ─────────── WSS ─────────────────────┤
+  电脑 Orbis Host(X-Share-Code 头) ──────── WSS ─────────────────────┘
+                                                                    │
+                                                            本机 Codex Desktop
 ```
 
 ## 目录
@@ -61,17 +60,17 @@ ORBIS_RUNTIME_CREDENTIAL=test-secret PORT=3000 node server.js
 curl localhost:3000/healthz
 ```
 
-### 2. 本地验证桥接服务
+### 2. 本地验证合并服务（Relay + 控制台）
 ```bash
 npm install               # 根目录：ws / zod / marked / typescript
 npx tsc                   # 编译 vendor E2E 协议到 lib/
-PORT=3000 node bridge/server.js
-# 浏览器打开 http://localhost:3000/
+PORT=3000 node server.js
+# 浏览器打开 http://localhost:3000/，/healthz 与 /v1/* 同端口提供
 ```
 
-### 3. 部署到 WorkBuddy 云服务
-- 用站点发布工具部署项目根目录（语言 node，入口 `bridge/server.js`，需一并把 `lib/` 和 `node_modules` 依赖纳入——见 `docs/DEPLOY.md`）。
-- 发布后得到 `https://域名/?sharecode=XXX`，手机打开这个链接即用控制台。
+### 3. 部署到 WorkBuddy 云服务（单应用）
+- 用站点发布工具部署项目根目录（语言 node，入口 `node server.js`，需一并把 `lib/` 纳入——见 `docs/DEPLOY.md`）。
+- 发布后得到 `https://域名/?sharecode=XXX`，手机打开这个链接即用控制台；原生 App 与电脑 Host 填同一个 sharecode，不要另建独立 Relay 应用。
 - 持久化：激活云服务，建表 SQL 见 `relay/README.md`；endpoint/key 通过环境变量注入。
 
 ## 完成度与边界（诚实说明）
