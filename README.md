@@ -64,13 +64,13 @@ curl localhost:3000/healthz
 ### 2. 本地验证桥接服务
 ```bash
 npm install               # 根目录：ws / zod / marked / typescript
-npx tsc                   # 编译 vendor E2E 协议到 dist/
+npx tsc                   # 编译 vendor E2E 协议到 lib/
 PORT=3000 node bridge/server.js
 # 浏览器打开 http://localhost:3000/
 ```
 
 ### 3. 部署到 WorkBuddy 云服务
-- 用站点发布工具部署 `bridge/`（语言 node，入口 `bridge/server.js`，需一并把 `dist/` 和 `node_modules` 依赖纳入——见 `docs/DEPLOY.md`）。
+- 用站点发布工具部署项目根目录（语言 node，入口 `bridge/server.js`，需一并把 `lib/` 和 `node_modules` 依赖纳入——见 `docs/DEPLOY.md`）。
 - 发布后得到 `https://域名/?sharecode=XXX`，手机打开这个链接即用控制台。
 - 持久化：激活云服务，建表 SQL 见 `relay/README.md`；endpoint/key 通过环境变量注入。
 

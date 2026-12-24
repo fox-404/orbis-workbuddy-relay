@@ -2,9 +2,9 @@
 
 ## 一、部署桥接服务（手机端入口）
 
-`bridge/` 依赖根目录的 `dist/`（vendored E2E 编译产物）和 `node_modules`。WorkBuddy 站点发布会自动 `npm install`，所以：
+`bridge/` 依赖根目录的 `lib/`（vendored E2E 编译产物）和 `node_modules`。WorkBuddy 站点发布会自动 `npm install`，所以：
 
-1. 把 `dist/` 纳入发布目录（它是编译产物，通常应提交到仓库或在发布前生成）。
+1. 把 `lib/` 纳入发布目录（它是编译产物，已提交到仓库；`tsconfig.json` 的 `outDir` 指向 `lib`，不要用 `dist/`，发布沙箱会排除 `dist/`）。
 2. 确保 `package.json` 的 `start` 脚本指向 `node bridge/server.js`。
 3. 发布命令（在本项目根目录执行站点发布）：
    - directory = 项目根目录

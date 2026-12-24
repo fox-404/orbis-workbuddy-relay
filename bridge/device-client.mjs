@@ -20,8 +20,8 @@ import {
   generateX25519KeyPair,
   DeviceHandshake,
   E2eChannel,
-} from '../dist/vendor/e2e/index.js';
-import { EnvelopeReassembler } from '../dist/vendor/protocol/piece.js';
+} from '../lib/vendor/e2e/index.js';
+import { EnvelopeReassembler } from '../lib/vendor/protocol/piece.js';
 
 const fromB64 = (s) => Buffer.from(s, 'base64url');
 const toB64 = (b) => Buffer.from(b).toString('base64url');
