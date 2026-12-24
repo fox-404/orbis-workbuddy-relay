@@ -1,5 +1,17 @@
 # 原生 Android App × WorkBuddy 云端 Relay 端到端测试（2026-12-23）
 
+## 配对密码回归（2026-12-24）
+
+云端控制台启用「配对驱动的动态强密码」后，Relay `/v1/pairings` 要求 `pairingPassword`。原生 App 同步改造：`WorkBuddyRelayAuth.pairingPassword` 仅驻留内存，`RelayClient.pair()` 在请求体透传该字段，配对页新增输入框并支持 Intent extra `orbis_pairing_password` 预填。
+
+在单应用 `https://orbis-wb-console.app.workbuddy.host/?sharecode=3XVTKCVZLA` 上，用新构建的 Debug APK 携带当前强密码完成联调：
+
+- `orbis pair --print-payload`：`[pair] 已配对设备 545f5800...`、`配对成功`，rc=0；
+- `orbis host`：`relay connected`、`hostId=2859f52c... 已就绪`；
+- App 主界面显示 `DESKTOP-37H5VLS | LAN`，无鉴权错误。
+
+按设计，原生 App 配对不轮换控制台强密码；重新构建后 APK 见 `Orbis-WorkBuddy-debug.apk`。
+
 ## 测试目标
 
 验证 `android-app/` 最小补丁后的原生 Orbis Android App 可通过 WorkBuddy 站点鉴权连入云端 Relay，完成配对、E2E 握手与业务命令收发，不依赖同网络、不安装 Tailscale/frp。
