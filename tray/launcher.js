@@ -117,6 +117,7 @@ function readStatus() {
 class Launcher {
   constructor() {
     this.child = null;
+    this.guardPid = null;
     this.restartDelay = 2000;
     this.stopping = false;
     this.tray = new Win32Tray({
@@ -131,11 +132,31 @@ class Launcher {
     this.tray.start();
     this.tray.setStatus(['状态：启动中', 'Host ID：—', `分享码：${SHARE_CODE}`]);
     this.tray.setState('reconnecting', '', 'Orbis Host 启动中');
+    this.spawnGuard();
     this.spawnHost();
     this.timer = setInterval(() => this.refresh(), 2000);
     this.refresh();
     process.on('SIGINT', () => this.shutdown());
     process.on('SIGTERM', () => this.shutdown());
+  }
+
+  /** 派生极轻量看护进程；与 guard.js 互保，主进程异常退出后 3 秒内自动拉回。 */
+  spawnGuard() {
+    if (this.stopping) return;
+    const guardLock = path.join(HOME_ORBIS, 'tray-guard.lock');
+    try {
+      const old = Number(fs.readFileSync(guardLock, 'utf8').trim());
+      if (old && old !== process.pid && isPidAlive(old)) {
+        this.guardPid = old;
+        return;
+      }
+    } catch {}
+    const child = spawn(process.execPath, [path.join(__dirname, 'guard.js')], {
+      cwd: __dirname, windowsHide: true, detached: true, stdio: 'ignore',
+      execArgv: ['--max-old-space-size=32'],
+    });
+    child.unref();
+    this.guardPid = child.pid;
   }
 
   spawnHost() {
@@ -169,6 +190,7 @@ class Launcher {
   }
 
   refresh() {
+    if (!this.guardPid || !isPidAlive(this.guardPid)) this.spawnGuard();
     const s = readStatus();
     const alive = !!this.child;
     const state = alive ? s.state : 'offline';
@@ -188,6 +210,12 @@ class Launcher {
     if (this.stopping) return;
     this.stopping = true;
     clearInterval(this.timer);
+    if (this.guardPid) {
+      try {
+        execFileSync('taskkill', ['/PID', String(this.guardPid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
+      } catch {}
+      this.guardPid = null;
+    }
     if (this.child) {
       try {
         execFileSync('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });

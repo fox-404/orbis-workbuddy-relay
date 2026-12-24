@@ -41,7 +41,8 @@
 | `vendor/` | 从上游 vendored 的 E2E + protocol 源码（MIT），已修正 import 并可编译 | ✅ 编译 + 互操作测试通过 |
 | `bridge/` | 云端桥接：设备侧 E2E 客户端 + 手机浏览器 HTTP API + Web 控制台 | ✅ 服务与协议核心验证；真机联调待完成 |
 | `host/` | 电脑端 Host 配置与改造说明（relayUrl + `X-Share-Code` 头） | 配置说明齐全 |
-| `tray/` | 本机轻量后台：Win32 原生托盘 + 状态角标 + 状态面板，守护 Host 进程 | ✅ 冒烟通过，约 53 MB 常驻 |
+| `tray/` | 本机轻量后台：Win32 原生托盘 + 状态角标 + 状态面板，双进程互保 + 开机自启 + 快捷方式 | ✅ 已安装就绪，launcher 约 55 MB + guard 约 47 MB |
+| `docs/MAINTENANCE.md` | 常驻运行与维护要求（不关闭、异常自动恢复、快捷方式、云端恢复限制） | 已写入 |
 | `app/patches/` | 原生 App + Host 自动直连补丁（二维码带 `shareCode`、5 处请求自动带 `X-Share-Code`） | ✅ 已落地，TS 编译 0 错误；APK 待 SDK 打包 |
 | `docs/` | 实测证据、架构、手机端方案、App 对接与自动直连 | 完整 |
 
@@ -82,7 +83,7 @@ PORT=3000 node bridge/server.js
 - ✅ **两项核心功能已实测通过（详见 `docs/TEST-RESULTS.md`）**：历史对话读取（`session.catalog.query` 读到 11 条真实 Codex 历史 + `session.activate` 恢复指定会话）、新对话发起（`session.activate` + `target.type: "new"` 创建真实会话）。
 - ✅ **聊天文本收发已实测通过**：`runtime.command` + `user_message` 发出后，Codex 经中转站真实回复「收到」，完整 `turn.started` / `message.delta` / `message.finished` / `turn.finished` 事件流到达客户端；临时网页可直接输入文字发消息。
 - 客户端已复用上游 `EnvelopeReassembler` 处理 `piece` 分片帧，避免大消息 AEAD 误判。
-- ✅ **本机托盘界面与角标后台已就绪（2026-12-24）**：`cd tray && npm install && npm start`；纯 Win32/GDI 实现（koffi 预编译插件），无 Electron/WebView/Qt，启动器常驻约 53 MB。托盘图标右下角角标按连接状态着色（绿=已连接、黄=重连中、红=离线），有活跃会话时显示数字；双击托盘或右键菜单打开状态面板（Host ID、分享码、活跃会话、日志尾部、复制分享码、退出后台），Host 异常退出按 2s→30s 退避自动重启。配置自动读取 `~/.orbis/config.json` 的 `relayUrl` 与 `shareCode`。
+- ✅ **本机托盘界面与角标后台已安装就绪（2026-12-24）**：桌面 / 开始菜单 / Startup 三处 `Orbis Host.lnk` 快捷方式 + `orbis.ico` 图标；纯 Win32/GDI 实现（koffi 预编译插件），无 Electron/WebView/Qt，launcher 约 55 MB + guard 约 47 MB。角标按连接状态着色（绿=已连接、黄=重连中、红=离线），有活跃会话时显示数字；双击托盘或右键菜单打开状态面板。Host 退出 2s→30s 退避重启，主进程与 `guard.js` 互保（≤3s 拉回），登录自启；详细维护要求见 [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md)。
 - ⚠️ 2026-12-24 WorkBuddy 客户端升级到 5.13.2 后，原云端 Relay 链接失效（404「链接已失效」）；**应在同一应用上原位恢复，保持域名与 sharecode `MHBBZRMUZK` 不变**，不另起新站。`/healthz` 的 200 为平台网关自身存活响应，不能用于判断站点可用。
 - ✅ **原生 App 自动直连补丁已落地（2026-12-24）**：`shareCode` 随二维码进入 App 并落盘到 `hosts/pairings.json`，一次配对后每次打开直接进主界面、自动带 `X-Share-Code` 连接并重连，不再需要重新配对；详见 [`docs/APP-INTEGRATION.md`](docs/APP-INTEGRATION.md)。
 - ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验；Kotlin 补丁待 Android SDK 装好后编译 APK 与真机验证。

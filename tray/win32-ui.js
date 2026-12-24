@@ -4,6 +4,7 @@
  * 依赖：koffi（预编译原生插件），内存增量约 5~10 MB。
  */
 
+const path = require('path');
 const koffi = require('koffi');
 const user32 = koffi.load('user32.dll');
 const gdi32 = koffi.load('gdi32.dll');
@@ -63,6 +64,7 @@ const api = {
   DestroyMenu: user32.func('bool DestroyMenu(void*)'),
   PostQuitMessage: user32.func('void PostQuitMessage(int32)'),
   LoadCursorW: user32.func('void* LoadCursorW(void*, void*)'),
+  LoadImageW: user32.func('void* LoadImageW(void*, const char16_t*, uint32, int32, int32, uint32)'),
   OpenClipboard: user32.func('bool OpenClipboard(void*)'),
   EmptyClipboard: user32.func('bool EmptyClipboard()'),
   SetClipboardData: user32.func('void* SetClipboardData(uint32, void*)'),
@@ -219,11 +221,12 @@ class Win32Tray {
 
   start() {
     this.cbPtr = koffi.register((hwnd, msg, wParam, lParam) => this.#wndProc(hwnd, msg, wParam, lParam), koffi.pointer(WNDPROC));
+    const appIcon = num(api.LoadImageW(0, path.join(__dirname, 'orbis.ico'), 1, 0, 0, 0x10));
     const cls = {
       cbSize: koffi.sizeof(WNDCLASSEXW), style: 0, lpfnWndProc: this.cbPtr,
       cbClsExtra: 0, cbWndExtra: 0, hInstance: this.hInstance,
-      hIcon: 0, hCursor: num(api.LoadCursorW(0, 32512)), hbrBackground: 0,
-      lpszMenuName: null, lpszClassName: this.className, hIconSm: 0,
+      hIcon: appIcon, hCursor: num(api.LoadCursorW(0, 32512)), hbrBackground: 0,
+      lpszMenuName: null, lpszClassName: this.className, hIconSm: appIcon,
     };
     if (!api.RegisterClassExW(cls)) throw new Error('RegisterClassExW 失败');
     this.hwnd = num(api.CreateWindowExW(0, this.className, this.title, WS_OVERLAPPEDWINDOW,
