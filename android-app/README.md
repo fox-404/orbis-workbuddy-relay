@@ -3,7 +3,7 @@
 上游 Orbis 原生 App 无法直连 WorkBuddy 站点的原因见 [`docs/FINDINGS.md`](../docs/FINDINGS.md)：
 配对二维码中的 `relayUrl` 不带鉴权，OkHttp 不带浏览器 `__wb_rsc` cookie，拼查询参数又会被 `/v1/device` 污染。
 
-本目录提供最小补丁，使原生 App 通过 `X-Share-Code` 头接入 WorkBuddy 云端 Relay。
+本目录提供最小补丁，使原生 App 通过 `X-Share-Code` 头接入 WorkBuddy 云端 Relay。已验证可无冲突适配上游 `origin/main`（`4382389`，`v0.1.36` 之后 4 个提交；`PROTOCOL_VERSION = 19`，Android `0.1.67`）。
 
 ## 改动点
 

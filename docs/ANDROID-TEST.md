@@ -1,5 +1,16 @@
 # 原生 Android App × WorkBuddy 云端 Relay 端到端测试（2026-12-23）
 
+## 适配上游最新版（2026-12-24）
+
+对照 `WGooold/Orbis` 的 `origin/main`（`4382389`，在 `v0.1.36` / `daeadac` 之后多 4 个提交：远程桌面全屏缩放与会话恢复、Claude 配置探测、iOS TestFlight CI、ADR-0130）：
+
+- 协议与版本未变：`PROTOCOL_VERSION = 19`，Android `versionCode = 68` / `versionName = "0.1.67"`，改动不涉及 Relay、配对或鉴权模块。
+- `android-app/apply_patch.py` 在 `main` 的干净 worktree 上 `git apply --check` 与应用均通过，仅修改 4 个 Kotlin 文件 + 新增 `WorkBuddyRelayAuth.kt`。
+- 基于 `4382389` 重新 `assembleDebug` 成功，产物已替换为根目录 `Orbis-WorkBuddy-debug.apk`。
+- 云端单应用 `https://orbis-wb-console.app.workbuddy.host/?sharecode=3XVTKCVZLA` 实测：带当前配对密码完成配对，`orbis pair` rc=0、`orbis host relay connected`，App 主界面显示 `DESKTOP-37H5VLS | LAN`，Host 日志显示设备切到 LAN 直连；密码未被 App 配对轮换。
+
+结论：补丁可无冲突适配上游最新版 App；官方未打补丁的 APK 仍不可直连，因为其二维码 `relayUrl` 不带 `sharecode`，且 `/v1/pairings` 不带 `pairingPassword`。
+
 ## 配对密码回归（2026-12-24）
 
 云端控制台启用「配对驱动的动态强密码」后，Relay `/v1/pairings` 要求 `pairingPassword`。原生 App 同步改造：`WorkBuddyRelayAuth.pairingPassword` 仅驻留内存，`RelayClient.pair()` 在请求体透传该字段，配对页新增输入框并支持 Intent extra `orbis_pairing_password` 预填。
@@ -20,7 +31,7 @@
 
 | 组件 | 说明 |
 | --- | --- |
-| 云端 Relay | `wss://orbis-relay-wb.app.workbuddy.host`（WorkBuddy 站点部署，网关 `X-Share-Code` 鉴权） |
+| 云端 Relay | `wss://orbis-wb-console.app.workbuddy.host`（单应用合并入口，网关 `X-Share-Code` 鉴权） |
 | 电脑端 Host | 上游 `WGooold/Orbis` Node CLI，注入 `X-Share-Code` 补丁后编译运行 |
 | 手机端 | Android 11 模拟器，安装打过 `android-app/patches/workbuddy-auth.patch` 的 Debug APK |
 | 分享码 | 每次由用户提供并仅在当次会话使用，不写入文档/代码/日志 |
