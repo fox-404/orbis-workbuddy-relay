@@ -85,6 +85,8 @@ workbuddy_sites_deploy
 
 ### 2.5 纯 Relay 云端联调结果（2026-12-23）
 
+> 以下为 2026-12-23 首次部署的历史记录；旧站已于 2026-12-24 因平台删除应用而失效，固定站为 `https://orbis-workbuddy-relay.app.workbuddy.host/?sharecode=B3PFOZ6IUG`（见 `docs/MAINTENANCE.md`）。
+
 部署目录 `relay/`，域名 `https://orbis-relay-wb.app.workbuddy.host/?sharecode=MHBBZRMUZK`，8 步全通：
 
 1. `POST /v1/pairing-codes`（`X-Orbis-Credential`）→ 201 拿到配对码

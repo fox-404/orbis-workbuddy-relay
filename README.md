@@ -84,7 +84,7 @@ PORT=3000 node bridge/server.js
 - ✅ **聊天文本收发已实测通过**：`runtime.command` + `user_message` 发出后，Codex 经中转站真实回复「收到」，完整 `turn.started` / `message.delta` / `message.finished` / `turn.finished` 事件流到达客户端；临时网页可直接输入文字发消息。
 - 客户端已复用上游 `EnvelopeReassembler` 处理 `piece` 分片帧，避免大消息 AEAD 误判。
 - ✅ **本机托盘界面与角标后台已安装就绪（2026-12-24）**：桌面 / 开始菜单 / Startup 三处 `Orbis Host.lnk` 快捷方式 + `orbis.ico` 图标；纯 Win32/GDI 实现（koffi 预编译插件），无 Electron/WebView/Qt，launcher 约 55 MB + guard 约 47 MB。角标按连接状态着色（绿=已连接、黄=重连中、红=离线），有活跃会话时显示数字；双击托盘或右键菜单打开状态面板。Host 退出 2s→30s 退避重启，主进程与 `guard.js` 互保（≤3s 拉回），登录自启；详细维护要求见 [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md)。
-- ⚠️ 2026-12-24 WorkBuddy 客户端升级到 5.13.2 后，原云端 Relay 链接失效（404「链接已失效」）；**应在同一应用上原位恢复，保持域名与 sharecode `MHBBZRMUZK` 不变**，不另起新站。`/healthz` 的 200 为平台网关自身存活响应，不能用于判断站点可用。
+- ✅ **固定云端站已上线并锁定（2026-12-24 23:31）**：`https://orbis-workbuddy-relay.app.workbuddy.host/?sharecode=B3PFOZ6IUG`（发布目录 `orbis-cloud-relay/`，`/v1/diag` 带 `X-Share-Code: B3PFOZ6IUG` 返回 200，Host `relay connected`）。旧站因客户端 5.13.2 升级后平台删除应用而迁移一次；**此后不再更换域名或 sharecode**，维护要求见 [`docs/MAINTENANCE.md`](docs/MAINTENANCE.md)。`/healthz` 的 200 仅为网关存活响应，不能用于判断站点可用。
 - ✅ **原生 App 自动直连补丁已落地（2026-12-24）**：`shareCode` 随二维码进入 App 并落盘到 `hosts/pairings.json`，一次配对后每次打开直接进主界面、自动带 `X-Share-Code` 连接并重连，不再需要重新配对；详见 [`docs/APP-INTEGRATION.md`](docs/APP-INTEGRATION.md)。
 - ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验；Kotlin 补丁待 Android SDK 装好后编译 APK 与真机验证。
 - 本项目是个人改造实验，非官方项目；上游升级后 vendored 协议需同步。

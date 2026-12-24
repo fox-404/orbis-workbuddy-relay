@@ -73,7 +73,18 @@ const api = {
   CreateIconIndirect: user32.func('void* CreateIconIndirect(const ICONINFO*)'),
   DeleteObject: gdi32.func('bool DeleteObject(void*)'),
   DestroyIcon: user32.func('bool DestroyIcon(void*)'),
-  Shell_NotifyIconW: shell32.func('bool Shell_NotifyIconW(uint32, const NOTIFYICONDATAW*)'),
+  Shell_NotifyIconW: shell32.func('int32 Shell_NotifyIconW(uint32, void*)'),
+  GetLastError: kernel32.func('uint32 GetLastError()'),
+};
+
+// Windows x64 NOTIFYICONDATAW 的完整尺寸是 984 字节（hBalloonIcon 位于 976，8 字节对齐）。
+// koffi 默认按 4 字节对齐打包成 976 字节，NIM_ADD 会返回 E_FAIL，导致托盘图标完全不显示。
+// 因此这里按 Win32 原生偏移手写缓冲区，绕开 koffi 的结构体对齐差异。
+const NID_SIZE = 984;
+const NID_OFF = {
+  cbSize: 0, hWnd: 8, uID: 16, uFlags: 20, uCallbackMessage: 24,
+  hIcon: 32, szTip: 40, dwState: 296, dwStateMask: 300, szInfo: 304,
+  uTimeout: 816, szInfoTitle: 820, dwInfoFlags: 948, guidItem: 952, hBalloonIcon: 976,
 };
 
 // Win32/GDI 句柄可能是 64 位 BigInt（GDI 对象常以 0xFFFFFFFF 开头），必须原样保留，
@@ -301,16 +312,21 @@ class Win32Tray {
       if (this.hIcon) api.DestroyIcon(this.hIcon);
       this.hIcon = icon;
     }
-    const data = {
-      cbSize: koffi.sizeof(NOTIFYICONDATAW), hWnd: this.hwnd, uID: 1,
-      uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: WM_APP_TRAY,
-      hIcon: this.hIcon, szTip: this.tip.slice(0, 120),
-      dwState: 0, dwStateMask: 0, szInfo: '', uTimeout: 0,
-      szInfoTitle: '', dwInfoFlags: 0,
-      guidItem: { Data1: 0, Data2: 0, Data3: 0, Data4: new Uint8Array(8) },
-      hBalloonIcon: 0,
-    };
-    api.Shell_NotifyIconW(action, data);
+    const data = Buffer.alloc(NID_SIZE);
+    data.writeUInt32LE(NID_SIZE, NID_OFF.cbSize);
+    data.writeBigUInt64LE(this.hwnd, NID_OFF.hWnd);
+    data.writeUInt32LE(1, NID_OFF.uID);
+    data.writeUInt32LE(NIF_MESSAGE | NIF_ICON | NIF_TIP, NID_OFF.uFlags);
+    data.writeUInt32LE(WM_APP_TRAY, NID_OFF.uCallbackMessage);
+    data.writeBigUInt64LE(this.hIcon, NID_OFF.hIcon);
+    Buffer.from(`${this.tip.slice(0, 120)}\0`, 'utf16le').copy(data, NID_OFF.szTip, 0, 240);
+    const ok = api.Shell_NotifyIconW(action, data);
+    const err = ok ? 0 : api.GetLastError();
+    if (!ok || action === NIM_ADD) {
+      const line = `[${new Date().toISOString()}] Shell_NotifyIconW action=${action} hwnd=${this.hwnd} icon=${this.hIcon} ok=${ok} err=${err}\n`;
+      try { require('fs').appendFileSync(require('path').join(require('os').homedir(), '.orbis', 'tray.log'), line); } catch {}
+    }
+    return !!ok;
   }
 
   setState(state, badge, tip) {
@@ -329,8 +345,9 @@ class Win32Tray {
   }
 
   getPairCode() {
-    const m = this.statusLines[2]?.match(/[A-Z0-9_-]{4,128}/);
-    return m ? m[0] : '';
+    const line = this.statusLines[2] || '';
+    const m = line.match(/(?:分享码|配对码|sharecode)\s*[：:]\s*([A-Z0-9_-]{4,128})/i);
+    return m ? m[1] : '';
   }
 
   copyPairCode() {

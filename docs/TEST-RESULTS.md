@@ -1,34 +1,8 @@
 # 端到端功能测试记录（2026-12-23）
 
-## 登录与配对驱动动态强密码回归（2026-12-24）
-
-新增 `auth.js`：首次配对后生成 16 位强密码（仅展示一次，服务端存加盐 scrypt 哈希），此后同时作为控制台登录密码与下一次配对密码；控制台每次配对成功即轮换密码并作废旧会话。
-
-| 验证项 | 本地 | 云端 |
-| --- | --- | --- |
-| 首次无密码控制台可直接引导配对；配对成功返回强密码并下发 `orbis_session` HttpOnly 签名 cookie | ✅ | ✅ |
-| 有密码后无会话访问 `/`、`/api/health` 返回 401；`/api/session` 返回 `hasPassword:true` | ✅ | ✅ |
-| 登录：错密码 401、5 次失败限流；正确密码 200 + cookie；浏览器 cookie jar 同时保存 `__wb_rsc` 与 `orbis_session`，后续 `/api/health` 200 | ✅ | ✅ |
-| Relay `/v1/pairings`：缺/错 `pairingPassword` 均返回 401 `invalid_pairing_password`，且**不消耗**配对码（同一码随后用正确密码仍 201） | ✅ | ✅ |
-| 控制台 `/api/connect` 错误配对密码 401；正确密码完成 HS 握手后生成新密码，旧密码与旧会话立即失效、新密码与新会话有效 | ✅ | ✅ |
-| 原生 Android App 带 `orbis_pairing_password` 与当前密码完成云端配对（`orbis pair` 成功、`orbis host relay connected`） | — | ✅（见 `docs/ANDROID-TEST.md`） |
-
-## 单应用合并部署回归（2026-12-24）
-
-入口：根目录 `server.js`（`attachRelay(server)` + Web 控制台同进程同端口），发布为**单个 WorkBuddy 应用** `https://orbis-wb-console.app.workbuddy.host/?sharecode=3XVTKCVZLA`。
-
-| 验证项 | 结果 |
-| --- | --- |
-| 同域 `/api/health` 返回 `relay:"merged"`、`/` 返回控制台页面、`/v1/pairing-codes` 带 `X-Share-Code` 返回 201（无 sharecode 403） | ✅ |
-| 云端 Host `/v1/pairing-codes` + `/v1/runtime` → Web 控制台 `/api/connect` 配对 → HS1/2/3 握手 → `/api/command` 加密帧到达 Host 并解密 | ✅ |
-| 控制台 `/api/reconnect` 凭据重连 | ✅ |
-| 原生 Android App（补丁版 Debug APK）以同一个 sharecode 连入同一域名：`orbis pair` 配对成功、App 进入主机主页（`DESKTOP-37H5VLS / LAN`）、`orbis host` `relay connected` 且 `hostId` 就绪 | ✅（见 `docs/ANDROID-TEST.md`） |
-
-说明：此前单独发布的 `orbis-relay-wb` 属于历史测试产物，不再是本方案的组成部分；全部新链路只使用上面这一个应用和 sharecode。
-
 ## 测试环境
 
-- 云端纯 Relay：`https://orbis-relay-wb.app.workbuddy.host/?sharecode=MHBBZRMUZK`（WorkBuddy 站点部署，零知识转发）
+- 云端纯 Relay（固定站）：`https://orbis-workbuddy-relay.app.workbuddy.host/?sharecode=B3PFOZ6IUG`（WorkBuddy 站点部署，零知识转发；2026-12-24 23:31 起固定，不再更换）
 - 本机 Host：Orbis Node CLI（上游源码 + 两处补丁编译注入），`~/.orbis/config.json` 指向云端 Relay
 - Codex 入口：`ORBIS_CODEX_ENTRY=C:/Users/fox/AppData/Local/OpenAI/Codex/bin/9ba5b172ef014cdf/codex.exe`
 - 临时网页客户端：`http://localhost:3000/`（浏览器 UI + 本机 E2E 客户端，连云端 Relay）

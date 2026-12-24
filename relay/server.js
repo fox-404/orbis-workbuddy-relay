@@ -15,11 +15,9 @@
  *      未配置云数据库时降级为内存态（重启需重新配对，见 README）。
  */
 import { createServer } from 'node:http';
-import { pathToFileURL } from 'node:url';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createStateStore } from './cloud.js';
-import { hasPassword, verifyPassword } from '../auth.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const PAIRING_TTL_MS = Number(process.env.ORBIS_PAIRING_TTL_MS ?? 300_000);
@@ -74,20 +72,26 @@ const broadcastHostPresence = (msg) => {
   for (const s of deviceSockets) send(s, msg);
 };
 
-// ---- WebSocket ----
-const runtimeWss = new WebSocketServer({ noServer: true });
-const deviceWss = new WebSocketServer({ noServer: true });
-
-/** 把 Relay 的 HTTP / WS 路由挂到任意 http.Server 上（供单应用合并入口复用）。 */
-export function attachRelay(server) {
-  server.on('request', async (req, res) => {
+const server = createServer(async (req, res) => {
+  try {
     const url = new URL(req.url ?? '/', 'http://relay.invalid');
     const p = url.pathname;
-    // 只接管 Relay 自己的路由；其余交给同端口上的 Web 控制台处理器。
-    if (p !== '/healthz' && !p.startsWith('/v1/')) return;
-    try {
-      if (p === '/healthz' && req.method === 'GET') {
+
+    if (p === '/healthz' && req.method === 'GET') {
       return json(res, 200, { status: 'ok', hosts: runtimes.size, devices: deviceSockets.size });
+    }
+
+    // 站点可用性探针：与网关 sharecode 鉴权一起调用，确认是真 Relay 而非平台网关兜底页。
+    if (p === '/v1/diag' && req.method === 'GET') {
+      return json(res, 200, {
+        status: 'ok',
+        service: 'orbis-workbuddy-relay',
+        protocolVersion: 19,
+        hosts: runtimes.size,
+        devices: deviceSockets.size,
+        pairingCodes: pairingCodes.size,
+        time: new Date().toISOString(),
+      });
     }
 
     // Host 申请一个配对码
@@ -111,15 +115,11 @@ export function attachRelay(server) {
       return json(res, 201, { code, expiresInMs: PAIRING_TTL_MS });
     }
 
-    // 手机/Web 控制台用配对码换设备凭据；已有动态密码时必须提供配对密码
+    // 手机/Web 控制台用配对码换设备凭据
     if (p === '/v1/pairings' && req.method === 'POST') {
       const body = await readJson(req);
       if (typeof body.code !== 'string' || typeof body.deviceName !== 'string' || !body.deviceName.trim()) {
         return json(res, 400, { error: 'invalid_request' });
-      }
-      // 先验密码再消耗配对码，避免输错密码浪费一次二维码有效期
-      if (hasPassword() && !verifyPassword(body.pairingPassword ?? '')) {
-        return json(res, 401, { error: 'invalid_pairing_password' });
       }
       const hash = hex(body.code);
       const pairing = pairingCodes.get(hash);
@@ -137,20 +137,22 @@ export function attachRelay(server) {
       return json(res, 201, { deviceId, credential });
     }
 
-      return json(res, 404, { error: 'not_found' });
-    } catch (e) {
-      return json(res, 500, { error: 'internal_error' });
-    }
-  });
+    return json(res, 404, { error: 'not_found' });
+  } catch (e) {
+    return json(res, 500, { error: 'internal_error' });
+  }
+});
 
-  // ---- WebSocket ----
-  server.on('upgrade', (req, socket, head) => {
-    const p = new URL(req.url ?? '/', 'http://relay.invalid').pathname;
-    const wss = p === '/v1/runtime' ? runtimeWss : p === '/v1/device' ? deviceWss : undefined;
-    if (!wss) return;
-    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
-  });
-}
+// ---- WebSocket ----
+const runtimeWss = new WebSocketServer({ noServer: true });
+const deviceWss = new WebSocketServer({ noServer: true });
+
+server.on('upgrade', (req, socket, head) => {
+  const p = new URL(req.url ?? '/', 'http://relay.invalid').pathname;
+  const wss = p === '/v1/runtime' ? runtimeWss : p === '/v1/device' ? deviceWss : undefined;
+  if (!wss) { socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
 
 // Host 连接
 runtimeWss.on('connection', (ws) => {
@@ -216,11 +218,8 @@ deviceWss.on('connection', (ws) => {
   ws.on('close', () => { clearInterval(heartbeat); deviceSockets.delete(ws); });
 });
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const server = createServer();
-  attachRelay(server);
-  server.listen(PORT, '0.0.0.0', () => console.log(`orbis-relay-workbuddy listening on ${PORT}`));
-  for (const sig of ['SIGINT', 'SIGTERM']) {
-    process.on(sig, () => server.close(() => process.exit(0)));
-  }
+server.listen(PORT, '0.0.0.0', () => console.log(`orbis-relay-workbuddy listening on ${PORT}`));
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => server.close(() => process.exit(0)));
 }

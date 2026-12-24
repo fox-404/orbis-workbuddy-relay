@@ -10,16 +10,17 @@ WorkBuddy 站点反代层支持 `X-Share-Code` 请求头鉴权（实测通过）
 
 ```json
 {
-  "relayUrl": "wss://orbis-relay-wb.app.workbuddy.host",
+  "relayUrl": "wss://orbis-workbuddy-relay.app.workbuddy.host",
+  "shareCode": "B3PFOZ6IUG",
   "runtimeCredential": "orbis-wb-relay-credential",
   "adminToken": "orbis-wb-relay-credential"
 }
 ```
 
-启动命令（需带 `ORBIS_SHARE_CODE`）：
+启动命令（需带 `ORBIS_SHARE_CODE`；当前由 `tray/launcher.js` 自动注入并守护）：
 
 ```bash
-ORBIS_SHARE_CODE=MHBBZRMUZK ORBIS_DISABLE_UPDATE_CHECK=1 \
+ORBIS_SHARE_CODE=B3PFOZ6IUG ORBIS_DISABLE_UPDATE_CHECK=1 \
   node packages/host/dist/cli.js host
 ```
 

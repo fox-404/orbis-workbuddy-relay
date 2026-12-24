@@ -17,8 +17,8 @@ const DIAG_FILE = path.join(HOME_ORBIS, 'diagnostics.ndjson');
 const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
 const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
 const DEFAULT_CODEX_ENTRY = 'C:/Users/fox/AppData/Local/OpenAI/Codex/bin/9ba5b172ef014cdf/codex.exe';
-const DEFAULT_SHARE_CODE = 'MHBBZRMUZK';
-const DEFAULT_RELAY = 'wss://orbis-relay-wb.app.workbuddy.host';
+const DEFAULT_SHARE_CODE = 'B3PFOZ6IUG';
+const DEFAULT_RELAY = 'wss://orbis-workbuddy-relay.app.workbuddy.host';
 
 function readConfig() {
   try { return JSON.parse(fs.readFileSync(path.join(HOME_ORBIS, 'config.json'), 'utf8')); }
