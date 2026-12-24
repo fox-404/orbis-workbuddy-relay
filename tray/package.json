@@ -1,0 +1,13 @@
+{
+  "name": "orbis-workbuddy-tray",
+  "version": "1.0.0",
+  "description": "轻量 Windows 原生托盘 + 状态角标 + 面板，守护本机 Orbis Host",
+  "main": "launcher.js",
+  "scripts": {
+    "start": "node launcher.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "koffi": "^3.5.1"
+  }
+}

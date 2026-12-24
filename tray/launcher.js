@@ -1,0 +1,204 @@
+'use strict';
+/**
+ * Orbis Host 轻量后台启动器：单进程守护 Host + Win32 托盘/角标/状态面板。
+ * 启动：node tray/launcher.js
+ * 内存：启动器约 50~55 MB + Host 约 60~80 MB（无 Electron / WebView / Qt）
+ */
+
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { spawn, execFileSync } = require('child_process');
+const { Win32Tray } = require('./win32-ui');
+
+const HOME_ORBIS = path.join(os.homedir(), '.orbis');
+const HOST_LOG = path.join(HOME_ORBIS, 'host.log');
+const DIAG_FILE = path.join(HOME_ORBIS, 'diagnostics.ndjson');
+const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
+const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
+const DEFAULT_CODEX_ENTRY = 'C:/Users/fox/AppData/Local/OpenAI/Codex/bin/9ba5b172ef014cdf/codex.exe';
+const DEFAULT_SHARE_CODE = 'MHBBZRMUZK';
+const DEFAULT_RELAY = 'wss://orbis-relay-wb.app.workbuddy.host';
+
+function readConfig() {
+  try { return JSON.parse(fs.readFileSync(path.join(HOME_ORBIS, 'config.json'), 'utf8')); }
+  catch { return {}; }
+}
+const LOCAL_CFG = readConfig();
+const ORBIS_ROOT = process.env.ORBIS_ROOT || DEFAULT_ORBIS_ROOT;
+const HOST_SCRIPT = process.env.ORBIS_HOST_SCRIPT || path.join(ORBIS_ROOT, 'packages', 'host', 'dist', 'cli.js');
+const CODEX_ENTRY = process.env.ORBIS_CODEX_ENTRY || DEFAULT_CODEX_ENTRY;
+const SHARE_CODE = process.env.ORBIS_SHARE_CODE || LOCAL_CFG.shareCode || DEFAULT_SHARE_CODE;
+const RELAY_URL = process.env.ORBIS_RELAY_URL || LOCAL_CFG.relayUrl || DEFAULT_RELAY;
+
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function acquireSingleInstance() {
+  fs.mkdirSync(HOME_ORBIS, { recursive: true });
+  if (fs.existsSync(LOCK_FILE)) {
+    const old = Number(fs.readFileSync(LOCK_FILE, 'utf8').trim());
+    if (old && old !== process.pid && isPidAlive(old)) {
+      console.error(`[tray] 已有实例在运行 (PID ${old})，退出`);
+      process.exit(0);
+    }
+  }
+  fs.writeFileSync(LOCK_FILE, String(process.pid));
+}
+
+function releaseSingleInstance() {
+  try {
+    if (fs.readFileSync(LOCK_FILE, 'utf8').trim() === String(process.pid)) fs.unlinkSync(LOCK_FILE);
+  } catch {}
+}
+
+function tailText(file, maxBytes = 8192) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, maxBytes);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      return buf.toString('utf8').split(/\r?\n/).slice(-16).join('\n');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return '';
+  }
+}
+
+function readStatus() {
+  let state = 'offline';
+  let badge = '';
+  let connected = false;
+  try {
+    const lines = fs.readFileSync(DIAG_FILE, 'utf8').trim().split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const rec = JSON.parse(lines[i]);
+      if (rec.category === 'transport' && rec.message) {
+        const m = rec.message.toLowerCase();
+        if (m.includes('connected')) { state = 'connected'; connected = true; }
+        else if (m.includes('connecting') || m.includes('reconnecting')) state = 'reconnecting';
+        else if (m.includes('disconnected')) state = 'offline';
+        break;
+      }
+    }
+  } catch {}
+
+  const log = tailText(HOST_LOG, 32768);
+  let hostId = '—';
+  const hostMatch = log.match(/hostId[=:\s]+([0-9a-f-]{36})/i);
+  if (hostMatch) hostId = hostMatch[1];
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(HOME_ORBIS, 'host.json'), 'utf8'));
+    if (cfg.hostId) hostId = cfg.hostId;
+  } catch {}
+
+  let activated = 0, offline = 0;
+  for (const line of log.split(/\r?\n/)) {
+    if (line.includes('Codex 会话已激活')) activated++;
+    if (line.includes('Codex 会话已下线')) offline++;
+  }
+  const activeSessions = Math.max(0, activated - offline);
+  if (activeSessions > 0 && activeSessions <= 9) badge = String(activeSessions);
+
+  const stateText = { connected: '已连接', reconnecting: '重连中', offline: '离线' }[state];
+  return { state, badge, connected, hostId, activeSessions, stateText, log };
+}
+
+class Launcher {
+  constructor() {
+    this.child = null;
+    this.restartDelay = 2000;
+    this.stopping = false;
+    this.tray = new Win32Tray({
+      title: 'Orbis Host · WorkBuddy 中继',
+      onQuit: () => this.shutdown(),
+      onCopy: () => this.tray.copyPairCode(),
+    });
+  }
+
+  start() {
+    acquireSingleInstance();
+    this.tray.start();
+    this.tray.setStatus(['状态：启动中', 'Host ID：—', `分享码：${SHARE_CODE}`]);
+    this.tray.setState('reconnecting', '', 'Orbis Host 启动中');
+    this.spawnHost();
+    this.timer = setInterval(() => this.refresh(), 2000);
+    this.refresh();
+    process.on('SIGINT', () => this.shutdown());
+    process.on('SIGTERM', () => this.shutdown());
+  }
+
+  spawnHost() {
+    if (this.stopping) return;
+    if (!fs.existsSync(HOST_SCRIPT)) {
+      this.tray.setStatus([`状态：找不到 Host 入口`, `路径：${HOST_SCRIPT}`, `分享码：${SHARE_CODE}`]);
+      this.tray.setState('offline', '', 'Host 入口不存在');
+      return;
+    }
+    const env = {
+      ...process.env,
+      ORBIS_CODEX_ENTRY: process.env.ORBIS_CODEX_ENTRY || CODEX_ENTRY,
+      ORBIS_SHARE_CODE: SHARE_CODE,
+      ORBIS_DISABLE_UPDATE_CHECK: '1',
+    };
+    const out = fs.openSync(HOST_LOG, 'a');
+    this.child = spawn(process.execPath, [HOST_SCRIPT, 'host'], {
+      cwd: ORBIS_ROOT, env, stdio: ['ignore', out, out], windowsHide: true,
+    });
+    fs.closeSync(out);
+    this.tray.setState('reconnecting', '', 'Orbis Host 启动中');
+    this.child.on('exit', (code, sig) => {
+      this.child = null;
+      if (this.stopping) return;
+      const delay = this.restartDelay;
+      this.restartDelay = Math.min(this.restartDelay * 2, 30000);
+      fs.appendFileSync(HOST_LOG, `[tray] Host 退出 (code=${code}, sig=${sig})，${delay / 1000}s 后重启\n`);
+      this.tray.setState('reconnecting', '', `Host 退出，${delay / 1000}s 后重启`);
+      setTimeout(() => this.spawnHost(), delay);
+    });
+  }
+
+  refresh() {
+    const s = readStatus();
+    const alive = !!this.child;
+    const state = alive ? s.state : 'offline';
+    const tip = alive
+      ? `Orbis Host · ${s.stateText}${s.activeSessions ? ` · ${s.activeSessions} 个活跃会话` : ''}`
+      : 'Orbis Host 未运行';
+    this.tray.setState(state, s.badge, tip);
+    this.tray.setStatus([
+      `状态：${s.stateText}${alive ? '' : '（进程未运行）'}　活跃会话：${s.activeSessions}`,
+      `Host ID：${s.hostId}`,
+      `云端 Relay：${RELAY_URL}　分享码：${SHARE_CODE}`,
+    ]);
+    if (this.tray.visible) this.tray.setLog(s.log);
+  }
+
+  shutdown() {
+    if (this.stopping) return;
+    this.stopping = true;
+    clearInterval(this.timer);
+    if (this.child) {
+      try {
+        execFileSync('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
+      } catch {}
+      this.child = null;
+    }
+    this.tray.stop();
+    releaseSingleInstance();
+    process.exit(0);
+  }
+}
+
+if (require.main === module) new Launcher().start();
+module.exports = { Launcher, readStatus };
