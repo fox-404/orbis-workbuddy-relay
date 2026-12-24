@@ -32,6 +32,15 @@
 
 > 末尾 `lan.path down` / `host.offline` / `runtime_offline` 为测试结束主动停止 Host 所致，属预期。
 
+## 单应用合并部署回归（2026-12-24）
+
+原测试使用独立 Relay 应用 `orbis-relay-wb`。现已把 Relay 与 Web 控制台合并到**同一个 WorkBuddy 应用**，并复用上面的原生 App 补丁复测：
+
+- 云端地址：`wss://orbis-wb-console.app.workbuddy.host`（控制台、App、Host 同域同 sharecode `3XVTKCVZLA`）
+- Host 配置 `relayUrl` 改为上述域名，环境变量 `ORBIS_SHARE_CODE` 设为同一个值
+- 通过 Intent extra `orbis_share_code` + `orbis_pair_json` 预填，模拟器点击 `Connect`
+- 结果：`[pair] 已配对设备 9973c42b... / 配对成功` → Host `[host] relay connected`、`hostId=2859f52c... 已就绪` → App 主界面显示 `DESKTOP-37H5VLS / LAN / Remote desktop`；截图 `orbis_02_after_pair.png`
+
 ## 已知边界
 
 - `orbis pair` 与 `orbis host` 不能同时运行（共用同一 runtimeId 会互踢）；正确顺序是先配对、再启动常驻 Host。

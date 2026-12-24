@@ -1,5 +1,18 @@
 # 端到端功能测试记录（2026-12-23）
 
+## 单应用合并部署回归（2026-12-24）
+
+入口：根目录 `server.js`（`attachRelay(server)` + Web 控制台同进程同端口），发布为**单个 WorkBuddy 应用** `https://orbis-wb-console.app.workbuddy.host/?sharecode=3XVTKCVZLA`。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 同域 `/api/health` 返回 `relay:"merged"`、`/` 返回控制台页面、`/v1/pairing-codes` 带 `X-Share-Code` 返回 201（无 sharecode 403） | ✅ |
+| 云端 Host `/v1/pairing-codes` + `/v1/runtime` → Web 控制台 `/api/connect` 配对 → HS1/2/3 握手 → `/api/command` 加密帧到达 Host 并解密 | ✅ |
+| 控制台 `/api/reconnect` 凭据重连 | ✅ |
+| 原生 Android App（补丁版 Debug APK）以同一个 sharecode 连入同一域名：`orbis pair` 配对成功、App 进入主机主页（`DESKTOP-37H5VLS / LAN`）、`orbis host` `relay connected` 且 `hostId` 就绪 | ✅（见 `docs/ANDROID-TEST.md`） |
+
+说明：此前单独发布的 `orbis-relay-wb` 属于历史测试产物，不再是本方案的组成部分；全部新链路只使用上面这一个应用和 sharecode。
+
 ## 测试环境
 
 - 云端纯 Relay：`https://orbis-relay-wb.app.workbuddy.host/?sharecode=MHBBZRMUZK`（WorkBuddy 站点部署，零知识转发）
