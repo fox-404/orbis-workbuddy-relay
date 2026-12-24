@@ -9,7 +9,8 @@
 | 要求 | 实现 |
 | --- | --- |
 | 用 WorkBuddy 云服务中转、无需同网络 | **单个** WorkBuddy 应用 = 单端口 Node HTTP+WS，同时提供 Relay 与手机 Web 控制台，一个域名一个 sharecode |
-| 手机与电脑通信、不外接别的软件 | 两条路径：① 原生 Android App（打 `android-app/` 补丁，带 `X-Share-Code` 头直连云端 Relay）；② 手机浏览器打开 Web 控制台，鉴权靠网关 sharecode cookie（自动保存 30 天）。均无需 Tailscale/frp |
+| 手机与电脑通信、不外接别的软件 | 两条路径：① 原生 Android App（打 `android-app/` 补丁，带 `X-Share-Code` 头直连云端 Relay）；② 手机浏览器打开 Web 控制台，网关 sharecode + 应用内登录会话。均无需 Tailscale/frp |
+| 控制台登录与配对密码 | **配对驱动的动态强密码**：首次配对无需密码，配对成功后生成 16 位强密码（`XXXX-XXXX-XXXX-XXXX`，仅展示一次）；此后它既是控制台登录密码，也是下一次配对密码，每次配对成功即轮换并作废旧会话。Relay `/v1/pairings` 强制校验 |
 | 控制本机现有 Codex 桌面端 | 电脑端跑 Orbis Host（Node CLI，免编译），驱动已配中转站的 Codex Desktop |
 
 上游原生 Orbis App 未改造时**无法**直连 WorkBuddy 站点（硬编码 URL 拼接 + 无自定义 header），原始分析见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。现已按方案 A 补齐最小 Android 补丁，原生 App 与 Web 控制台两种手机端均可用。
@@ -23,7 +24,7 @@
                  │                                                 │
      bridge/ Web 控制台                                    relay/ 云端 Relay
   /、/api/* + 设备侧 E2E 客户端          ←进程内直连→      /v1/pairing-codes、/v1/pairings
-  手机浏览器(__wb_rsc cookie)                             /v1/runtime、/v1/device (WSS)
+  手机浏览器(__wb_rsc + orbis_session cookie)             /v1/runtime、/v1/device (WSS)
                                                                     ▲
   手机原生 App(X-Share-Code 头) ─────────── WSS ─────────────────────┤
   电脑 Orbis Host(X-Share-Code 头) ──────── WSS ─────────────────────┘
@@ -72,6 +73,18 @@ PORT=3000 node server.js
 - 用站点发布工具部署项目根目录（语言 node，入口 `node server.js`，需一并把 `lib/` 纳入——见 `docs/DEPLOY.md`）。
 - 发布后得到 `https://域名/?sharecode=XXX`，手机打开这个链接即用控制台；原生 App 与电脑 Host 填同一个 sharecode，不要另建独立 Relay 应用。
 - 持久化：激活云服务，建表 SQL 见 `relay/README.md`；endpoint/key 通过环境变量注入。
+
+### 4. 登录与配对密码（动态强密码）
+信任根是「完成一次配对」，不在代码或配置文件里写死任何口令：
+
+1. **首次配对**：控制台尚无密码，打开页面后直接粘贴电脑端 `orbis pair` 的二维码 JSON 完成配对，无需输入密码。
+2. **生成密码**：配对成功瞬间 `auth.js` 生成 16 位强密码（`XXXX-XXXX-XXXX-XXXX`，仅此一次明文展示，服务端只存加盐 scrypt 哈希），并自动登录当前浏览器（`orbis_session` HttpOnly 签名 cookie，7 天）。
+3. **登录**：之后打开控制台需输入该密码；连续 5 次输错锁定 30 秒。
+4. **配对密码**：再配对新设备（Web 控制台或原生 App）必须提供当前密码；Relay `/v1/pairings` 层强制校验，错密码不会消耗配对码。
+5. **轮换**：每次通过控制台配对成功都生成新密码，旧密码与所有旧登录会话立即失效；原生 App 配对不轮换密码（需在当前密码有效期内扫码）。
+6. **重启**：密码与会话均为进程内存态，沙箱重启后需重新配对并设定新密码（与 Relay 内存态一致）。
+
+原生 App 在配对页新增「配对密码（控制台配对后生成）」输入框，也支持 Intent extra `orbis_pairing_password` 预填；密码只驻留内存不落盘。
 
 ## 完成度与边界（诚实说明）
 

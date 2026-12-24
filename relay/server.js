@@ -19,6 +19,7 @@ import { pathToFileURL } from 'node:url';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createStateStore } from './cloud.js';
+import { hasPassword, verifyPassword } from '../auth.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const PAIRING_TTL_MS = Number(process.env.ORBIS_PAIRING_TTL_MS ?? 300_000);
@@ -110,11 +111,15 @@ export function attachRelay(server) {
       return json(res, 201, { code, expiresInMs: PAIRING_TTL_MS });
     }
 
-    // 手机/Web 控制台用配对码换设备凭据
+    // 手机/Web 控制台用配对码换设备凭据；已有动态密码时必须提供配对密码
     if (p === '/v1/pairings' && req.method === 'POST') {
       const body = await readJson(req);
       if (typeof body.code !== 'string' || typeof body.deviceName !== 'string' || !body.deviceName.trim()) {
         return json(res, 400, { error: 'invalid_request' });
+      }
+      // 先验密码再消耗配对码，避免输错密码浪费一次二维码有效期
+      if (hasPassword() && !verifyPassword(body.pairingPassword ?? '')) {
+        return json(res, 401, { error: 'invalid_pairing_password' });
       }
       const hash = hex(body.code);
       const pairing = pairingCodes.get(hash);

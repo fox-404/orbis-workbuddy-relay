@@ -131,15 +131,67 @@
   }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   @media (max-width: 380px) { header, main { padding-left: 14px; padding-right: 14px; } }
+
+  /* 登录屏与密码弹层 */
+  [hidden] { display: none !important; }
+  #loginScreen {
+    position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
+    padding: 24px; background: var(--bg);
+  }
+  .login-card {
+    width: min(360px, 100%); padding: 28px 24px; background: var(--card);
+    border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow);
+  }
+  .login-card h1 { margin: 0 0 4px; font-size: 22px; color: var(--blue); }
+  .login-card p { margin: 0 0 20px; font-size: 13px; color: var(--text-2); }
+  .field {
+    width: 100%; padding: 12px 14px; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 12px; outline: none; font-size: 15px;
+  }
+  .field:focus { border-color: var(--blue); }
+  .login-card .btn-primary { width: 100%; margin-top: 12px; }
+  .login-err { min-height: 18px; margin-top: 8px; color: var(--danger); font-size: 12.5px; }
+  #pwdModal {
+    position: fixed; inset: 0; z-index: 30; display: grid; place-items: center;
+    padding: 24px; background: rgba(16,24,40,.55);
+  }
+  .pwd-card {
+    width: min(380px, 100%); padding: 24px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 18px;
+  }
+  .pwd-card h2 { margin: 0 0 8px; font-size: 17px; }
+  .pwd-card .hint { margin-bottom: 14px; }
+  .pwd-value {
+    padding: 14px 12px; text-align: center; background: var(--card);
+    border: 1px dashed var(--blue); border-radius: 12px;
+    font: 700 20px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    letter-spacing: 1px; color: var(--blue); word-break: break-all; user-select: all;
+  }
+  fieldset.field-pwd { border: 0; padding: 0; margin: 10px 0 0; }
+  fieldset.field-pwd legend { font-size: 12.5px; color: var(--text-2); margin-bottom: 6px; padding: 0; }
 </style>
 </head>
 <body>
+<div id="loginScreen" hidden>
+  <div class="login-card">
+    <h1>Orbis</h1>
+    <p>远程控制台 · 请输入当前强密码登录</p>
+    <input id="loginPwd" class="field" type="password" inputmode="text" autocomplete="current-password" placeholder="登录密码（配对后生成）">
+    <button id="loginBtn" class="btn-primary">登录</button>
+    <div id="loginErr" class="login-err"></div>
+  </div>
+</div>
+
+<div id="appShell" hidden>
 <header>
   <div class="brand"><b>Orbis</b><span>远程控制台</span></div>
   <div class="top-actions">
     <span id="status" class="dot">未连接</span>
     <button id="themeBtn" class="icon-btn" title="切换深浅色" aria-label="切换深浅色">
       <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+    </button>
+    <button id="logoutBtn" class="icon-btn" title="退出登录" aria-label="退出登录">
+      <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>
     </button>
   </div>
 </header>
@@ -152,15 +204,20 @@
 
   <section id="pairPanel" class="panel" hidden>
     <h2>新设备配对</h2>
-    <p class="hint">在电脑端运行 <code>orbis pair</code>，把打印的二维码 JSON 文本粘到下面完成首次配对；之后点上方按钮即可直接重连。</p>
+    <p class="hint">在电脑端运行 <code>orbis pair</code>，把打印的二维码 JSON 文本粘到下面完成配对。</p>
+    <p id="pairHint" class="hint">首次配对无需密码，成功后将生成强密码。</p>
     <textarea id="qr" spellcheck="false" placeholder='{"v":2,"relayUrl":"wss://...","code":"...","hostId":"...","hostPub":"...","psk":"...","exp":...}'></textarea>
+    <fieldset id="pairPwdField" class="field-pwd" hidden>
+      <legend>当前配对密码</legend>
+      <input id="pairPwd" class="field" type="password" autocomplete="off" placeholder="输入当前强密码（不含连字符亦可）">
+    </fieldset>
     <div class="row">
       <button id="connect" class="btn-primary">配对连接</button>
       <button id="copyLink" class="btn-ghost">复制访问链接</button>
     </div>
     <ol class="steps">
       <li>电脑端常驻 Host 已连接云端 Relay，且本机已保存配对凭据。</li>
-      <li>手机打开带 <code>?sharecode=</code> 的链接一次，浏览器自动保存鉴权 30 天。</li>
+      <li>每次配对成功后都会生成新的强密码，旧密码与旧登录会话立即失效。</li>
       <li>二维码含端到端密钥，仅用于首次配对，请勿转发。</li>
     </ol>
   </section>
@@ -184,6 +241,19 @@
   </div>
   <div class="disclaimer">端到端加密中继 · 请仔细核对执行结果</div>
 </footer>
+</div>
+
+<div id="pwdModal" hidden>
+  <div class="pwd-card">
+    <h2>配对成功 · 新强密码已生成</h2>
+    <p class="hint">此密码仅显示一次，请立即妥善保存。它既是下次打开控制台的登录密码，也是下一次配对所需的配对密码。</p>
+    <div id="pwdValue" class="pwd-value"></div>
+    <div class="row">
+      <button id="copyPwd" class="btn-primary">复制密码</button>
+      <button id="pwdOk" class="btn-ghost">我已保存</button>
+    </div>
+  </div>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -191,6 +261,59 @@ const $ = (id) => document.getElementById(id);
 const sharecode = new URLSearchParams(location.search).get('sharecode') || '';
 let lastTs = 0, connected = false, reqId = 1;
 let streamItem = null, streamRole = null;
+let hasPassword = false, authed = false, pollTimer = null;
+let newPassword = '';
+
+function showLogin() {
+  authed = false; setConnected(false);
+  clearTimeout(pollTimer);
+  $('appShell').hidden = true; $('loginScreen').hidden = false;
+  $('loginErr').textContent = '';
+  $('loginPwd').focus();
+}
+function showApp() {
+  authed = true;
+  $('loginScreen').hidden = true; $('appShell').hidden = false;
+  $('pairPwdField').hidden = !hasPassword;
+  $('pairHint').textContent = hasPassword
+    ? '当前已有强密码：配对需输入当前密码，成功后会生成新密码并使旧密码失效。'
+    : '首次配对无需密码，成功后将生成强密码。';
+  clearTimeout(pollTimer);
+  poll();
+  fetch('/api/health').then((r) => r.json()).then((d) => { if (d.connected) setConnected(true); }).catch(() => {});
+}
+async function api(url, opts = {}) {
+  const r = await fetch(url, opts);
+  if (r.status === 401 && !url.includes('/api/login')) { showLogin(); throw new Error('请先登录'); }
+  return r;
+}
+
+$('loginBtn').onclick = async () => {
+  const password = $('loginPwd').value.trim();
+  if (!password) return ($('loginErr').textContent = '请输入登录密码');
+  $('loginBtn').disabled = true; $('loginErr').textContent = '';
+  try {
+    const r = await fetch('/api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password }),
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error === 'too_many_attempts' ? '尝试过多，请稍后再试' : '密码不正确');
+    $('loginPwd').value = '';
+    showApp();
+  } catch (e) { $('loginErr').textContent = e.message; }
+  finally { $('loginBtn').disabled = false; }
+};
+$('loginPwd').onkeydown = (e) => { if (e.key === 'Enter') $('loginBtn').click(); };
+$('logoutBtn').onclick = async () => {
+  await fetch('/api/logout', { method: 'POST' }).catch(() => {});
+  showLogin();
+};
+$('pwdOk').onclick = () => { $('pwdModal').hidden = true; newPassword = ''; $('pairPwd').value = ''; $('qr').value = ''; };
+$('copyPwd').onclick = async () => {
+  try { await navigator.clipboard.writeText(newPassword); toast('新密码已复制'); }
+  catch { toast('请手动选中复制'); }
+};
 
 function toast(text) {
   const el = $('toast'); el.textContent = text; el.classList.add('show');
@@ -296,7 +419,7 @@ function handleEvent(e) {
 
 async function sendPayload(payload) {
   if (!connected) return toast('请先连接已配对主机');
-  const r = await fetch('/api/command', {
+  const r = await api('/api/command', {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ payload }),
   });
@@ -323,7 +446,7 @@ $('msg').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventD
 $('reconnect').onclick = async () => {
   $('reconnect').disabled = true; setStatus('连接中…', 'busy');
   try {
-    const r = await fetch('/api/reconnect?sharecode=' + encodeURIComponent(sharecode), { method: 'POST' });
+    const r = await api('/api/reconnect?sharecode=' + encodeURIComponent(sharecode), { method: 'POST' });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || '连接失败');
     setConnected(true); $('pairPanel').hidden = true; toast('已连接已配对主机');
@@ -336,15 +459,23 @@ $('reconnect').onclick = async () => {
 $('connect').onclick = async () => {
   const qrText = $('qr').value.trim();
   if (!qrText) return toast('请先粘贴二维码文本');
+  const pairingPassword = $('pairPwd').value.trim();
+  if (hasPassword && !pairingPassword) return toast('请输入当前配对密码');
   $('connect').disabled = true; setStatus('配对中…', 'busy');
   try {
-    const r = await fetch('/api/connect?sharecode=' + encodeURIComponent(sharecode), {
+    const r = await api('/api/connect?sharecode=' + encodeURIComponent(sharecode), {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ qrText }),
+      body: JSON.stringify({ qrText, pairingPassword }),
     });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || '配对失败');
-    setConnected(true); $('pairPanel').hidden = true; toast('配对成功');
+    if (!r.ok) throw new Error(d.error === 'invalid_pairing_password' ? '配对密码不正确' : (d.error || '配对失败'));
+    setConnected(true); $('pairPanel').hidden = true;
+    hasPassword = true; $('pairPwdField').hidden = false; $('pairHint').textContent = '当前已有强密码：配对需输入当前密码，成功后会生成新密码并使旧密码失效。';
+    if (d.password) {
+      newPassword = d.password;
+      $('pwdValue').textContent = d.password;
+      $('pwdModal').hidden = false;
+    } else toast('配对成功');
   } catch (e) { setStatus('配对失败'); toast(e.message); }
   finally { $('connect').disabled = false; }
 };
@@ -377,17 +508,21 @@ document.querySelectorAll('[data-cmd]').forEach((b) => {
 });
 
 async function poll() {
+  if (!authed) return;
   try {
-    const r = await fetch('/api/events?since=' + lastTs);
+    const r = await api('/api/events?since=' + lastTs);
     if (r.ok) {
       const d = await r.json();
       for (const e of d.events || []) { lastTs = Math.max(lastTs, e.ts); handleEvent(e); }
     }
   } catch {}
-  setTimeout(poll, 1500);
+  pollTimer = setTimeout(poll, 1500);
 }
-poll();
-fetch('/api/health').then((r) => r.json()).then((d) => { if (d.connected) setConnected(true); }).catch(() => {});
+
+fetch('/api/session').then((r) => r.json()).then((d) => {
+  hasPassword = Boolean(d.hasPassword);
+  if (d.authenticated) showApp(); else showLogin();
+}).catch(() => showLogin());
 </script>
 </body>
 </html>

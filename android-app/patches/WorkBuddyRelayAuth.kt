@@ -23,6 +23,10 @@ object WorkBuddyRelayAuth {
     @Volatile
     var shareCode: String = ""
 
+    /** 当前动态强密码（配对时校验、每次配对成功后轮换），只驻留内存不落盘。 */
+    @Volatile
+    var pairingPassword: String = ""
+
     fun init(context: Context) {
         shareCode = context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

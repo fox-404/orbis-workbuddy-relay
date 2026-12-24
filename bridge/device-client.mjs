@@ -62,7 +62,11 @@ export class OrbisDeviceClient {
     const pairingRes = await fetch(`${base}/v1/pairings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
-      body: JSON.stringify({ code: qr.code, deviceName: opts.deviceName ?? 'Web Test' }),
+      body: JSON.stringify({
+        code: qr.code,
+        deviceName: opts.deviceName ?? 'Web Test',
+        ...(opts.pairingPassword ? { pairingPassword: opts.pairingPassword } : {}),
+      }),
     });
     if (!pairingRes.ok) throw new Error(`pairing failed: ${pairingRes.status}`);
     // deviceId 由 Relay 签发，配对帧的 hdr.from 必须与之一致，否则 Host 的回帧路由不到本连接。

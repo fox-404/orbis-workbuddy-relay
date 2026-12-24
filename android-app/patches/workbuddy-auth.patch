@@ -1,20 +1,21 @@
 diff --git a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
-index 64de60f..91d460f 100644
+index 64de60f..22aa79a 100644
 --- a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
 +++ b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
-@@ -237,6 +237,11 @@ import kotlinx.serialization.json.jsonArray
+@@ -237,6 +237,12 @@ import kotlinx.serialization.json.jsonArray
  import kotlinx.serialization.json.JsonArray
  
  class MainActivity : ComponentActivity() {
 +    companion object {
 +        const val EXTRA_WORKBUDDY_SHARE_CODE = "orbis_share_code"
++        const val EXTRA_ORBIS_PAIRING_PASSWORD = "orbis_pairing_password"
 +        const val EXTRA_PAIRING_JSON = "orbis_pair_json"
 +    }
 +
      private val externalImports: ExternalImportViewModel by viewModels()
      private var openBotRequestToken by mutableIntStateOf(0)
      private var openBotWorkbench by mutableStateOf(false)
-@@ -278,6 +283,10 @@ class MainActivity : ComponentActivity() {
+@@ -278,6 +284,13 @@ class MainActivity : ComponentActivity() {
          if (savedInstanceState == null) {
              consumeBotNotificationIntent(intent)
              externalImports.receive(intent)
@@ -22,10 +23,13 @@ index 64de60f..91d460f 100644
 +            intent.getStringExtra(EXTRA_WORKBUDDY_SHARE_CODE)?.takeIf { it.isNotBlank() }?.let {
 +                WorkBuddyRelayAuth.setShareCode(this, it)
 +            }
++            intent.getStringExtra(EXTRA_ORBIS_PAIRING_PASSWORD)?.takeIf { it.isNotBlank() }?.let {
++                WorkBuddyRelayAuth.pairingPassword = it.trim()
++            }
              Thread { purgeRetiredVoiceCleanupCredentials(applicationContext) }.start()
          }
          if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-@@ -1439,9 +1448,14 @@ private fun PairingScreen(
+@@ -1439,9 +1452,15 @@ private fun PairingScreen(
      onOpenImports: () -> Unit = {},
  ) {
      val palette = LocalOrbisPalette.current
@@ -39,10 +43,11 @@ index 64de60f..91d460f 100644
 +    var manualOpen by remember { mutableStateOf(initialPairJson.isNotEmpty()) }
 +    var manualCode by remember { mutableStateOf(initialPairJson) }
 +    var shareCode by remember { mutableStateOf(WorkBuddyRelayAuth.shareCode) }
++    var pairingPassword by remember { mutableStateOf(WorkBuddyRelayAuth.pairingPassword) }
      var validationError by remember { mutableStateOf<String?>(null) }
      val chevronRotation by animateFloatAsState(if (manualOpen) 180f else 0f,
          tween(InteractionMotion.duration(InteractionMotion.Selection)), label = "pairing-manual-chevron")
-@@ -1495,7 +1509,31 @@ private fun PairingScreen(
+@@ -1495,7 +1514,55 @@ private fun PairingScreen(
                  Text(L10n.tr("连接你的电脑"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                  InlineInfoButton(L10n.tr("电脑端请前往 orbising.com 下载并激活 Orbis Host（完全免费），获取配对二维码后用 APP 扫描。"), L10n.tr("连接你的电脑"), "pairing-info")
              }
@@ -61,6 +66,30 @@ index 64de60f..91d460f 100644
 +                placeholder = { Text(L10n.tr("使用 WorkBuddy 站点中转时填写")) },
 +                supportingText = {
 +                    Text(L10n.tr("仅对 *.app.workbuddy.host 生效，普通 Orbis 中继留空"))
++                },
++                singleLine = true,
++                enabled = !pairingInProgress,
++                keyboardOptions = KeyboardOptions(
++                    capitalization = KeyboardCapitalization.None,
++                    autoCorrectEnabled = false,
++                    keyboardType = KeyboardType.Ascii,
++                ),
++                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
++            )
++            Spacer(Modifier.height(10.dp))
++            OutlinedTextField(
++                value = pairingPassword,
++                onValueChange = {
++                    pairingPassword = it
++                    WorkBuddyRelayAuth.pairingPassword = it.trim()
++                },
++                modifier = Modifier.fillMaxWidth().semantics {
++                    contentDescription = L10n.tr("WorkBuddy 配对密码")
++                },
++                label = { Text(L10n.tr("配对密码（控制台配对后生成）")) },
++                placeholder = { Text(L10n.tr("首次配对留空，之后填写当前强密码")) },
++                supportingText = {
++                    Text(L10n.tr("每次配对成功后密码轮换；仅保存在内存，不写入本机文件"))
 +                },
 +                singleLine = true,
 +                enabled = !pairingInProgress,
@@ -137,7 +166,7 @@ index d8a5208..7cba86e 100644
  
  /** Returns the rejection reason, or null once the payload started pairing. */
 diff --git a/android/app/src/main/java/com/orbising/orbis/RelayClient.kt b/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
-index 08a9bdb..82f284f 100644
+index 08a9bdb..97fc677 100644
 --- a/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
 +++ b/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
 @@ -148,6 +148,7 @@ private class E2eSession(val options: E2eConnectOptions) {
@@ -148,7 +177,7 @@ index 08a9bdb..82f284f 100644
          .pingInterval(30, TimeUnit.SECONDS)
          .build(),
      private val json: Json = Json { ignoreUnknownKeys = true },
-@@ -312,13 +313,17 @@ class RelayClient internal constructor(
+@@ -312,13 +313,19 @@ class RelayClient internal constructor(
      }
  
      suspend fun pair(relayUrl: String, code: String, deviceName: String): DeviceCredential = withContext(Dispatchers.IO) {
@@ -158,9 +187,11 @@ index 08a9bdb..82f284f 100644
 +            WorkBuddyRelayAuth.shareCode = embeddedShareCode
 +        }
 +        requireSupportedRelay(cleanUrl)
++        val pairingPassword = WorkBuddyRelayAuth.pairingPassword.trim()
          val body = buildJsonObject {
              put("code", code.trim())
              put("deviceName", deviceName.trim())
++            if (pairingPassword.isNotEmpty()) put("pairingPassword", pairingPassword)
          }.toString().toRequestBody("application/json".toMediaType())
          val request = Request.Builder()
 -            .url("${relayUrl.toHttpBase()}/v1/pairings")
@@ -168,7 +199,14 @@ index 08a9bdb..82f284f 100644
              .post(body)
              .build()
          http.newCall(request).execute().use { response ->
-@@ -334,7 +339,7 @@ class RelayClient internal constructor(
+@@ -328,13 +335,14 @@ class RelayClient internal constructor(
+                     json.parseToJsonElement(responseText).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                 }.getOrNull()
+                 val message = when (relayError) {
++                    "invalid_pairing_password" -> L10n.tr("配对密码不正确或已轮换：请在控制台完成配对获取新强密码后重新输入")
+                     "invalid_pairing_code" -> L10n.tr("配对码已失效、已被使用或电脑端账号已停用：请确认电脑端可用并重新生成二维码")
+                     else -> L10n.tr("配对失败（HTTP {0}{1}）", response.code, relayError?.let { L10n.tr("：{0}", it) }.orEmpty())
+                 }
                  error(message)
              }
              val paired = json.decodeFromString<PairingResponse>(response.body?.string().orEmpty())
@@ -177,7 +215,7 @@ index 08a9bdb..82f284f 100644
          }
      }
  
-@@ -406,6 +411,11 @@ class RelayClient internal constructor(
+@@ -406,6 +414,11 @@ class RelayClient internal constructor(
          // f822ef9 起正是如此，整整一个 E2E 层没接上）。改成必填后，漏传是编译错误。
          e2eOptions: E2eConnectOptions,
      ) {

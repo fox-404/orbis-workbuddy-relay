@@ -31,10 +31,13 @@
    - 发布后得到 `https://<域名>/?sharecode=XXX`
 3. 不要再单独发布 `relay/` 目录；独立 Relay 应用已下线，否则会出现两个 sharecode 对不上的问题。
 
-## 三、手机端鉴权
+## 三、手机端鉴权（两层）
 
-- 手机浏览器打开 `https://<域名>/?sharecode=XXX`，网关下发 `__wb_rsc` cookie（`SameSite=None; Secure; Max-Age=2592000`），同源 `/api/*` 自动携带；页面同时把 `?sharecode=` 透传为 `X-Share-Code` 头兜底。
-- 原生 Android App 在设置里填同一个 sharecode（或通过 Intent extra `orbis_share_code` 预填），`WorkBuddyRelayAuth` 拦截器对 `*.app.workbuddy.host` 的 HTTP 与 WS 握手统一追加 `X-Share-Code`。
+1. **网关层**：手机浏览器打开 `https://<域名>/?sharecode=XXX`，网关下发 `__wb_rsc` cookie（`SameSite=None; Secure; Max-Age=2592000`）；原生 App 用 `X-Share-Code` 头，二者共用同一个 sharecode。
+2. **应用层动态强密码**（`auth.js`）：
+   - 首次配对前无密码，控制台开放以引导配对；配对成功后生成 16 位强密码，仅展示一次，服务端只存加盐 scrypt 哈希。
+   - 该密码同时用于控制台登录（`/api/login` → `orbis_session` HttpOnly 签名 cookie）与设备配对（Relay `/v1/pairings` 的 `pairingPassword`，原生 App 由配对页输入框或 Intent extra `orbis_pairing_password` 提供）。
+   - 控制台每完成一次配对就轮换新密码并作废旧会话；密码与会话均为内存态，沙箱重启后需重新配对设定。
 
 ## 四、电脑端 Host
 
