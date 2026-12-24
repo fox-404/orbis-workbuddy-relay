@@ -12,7 +12,7 @@
 | 手机与电脑通信、不外接别的软件 | 手机浏览器打开 Web 控制台；鉴权靠网关 sharecode cookie（浏览器自动保存 30 天），无需装 App、无需 Tailscale |
 | 控制本机现有 Codex 桌面端 | 电脑端跑 Orbis Host（Node CLI，免编译），驱动已配中转站的 Codex Desktop |
 
-原生 Orbis App **无法**直连 WorkBuddy 站点（硬编码 URL 拼接 + 无自定义 header），完整分析见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。因此手机端采用 Web 控制台方案。
+原生 Orbis App 原样**无法**直连 WorkBuddy 站点（硬编码 URL 拼接 + 无自定义 header），完整分析见 [`docs/FINDINGS.md`](docs/FINDINGS.md)。现已完成 App + Host 补丁（`app/patches/`），二维码携带网关 `shareCode`，App 一次配对确认后持久保存、后续打开自动直连，详见 [`docs/APP-INTEGRATION.md`](docs/APP-INTEGRATION.md)。Web 控制台仍作为 App 打包前的可用入口。
 
 ## 架构
 
@@ -42,7 +42,8 @@
 | `bridge/` | 云端桥接：设备侧 E2E 客户端 + 手机浏览器 HTTP API + Web 控制台 | ✅ 服务与协议核心验证；真机联调待完成 |
 | `host/` | 电脑端 Host 配置与改造说明（relayUrl + `X-Share-Code` 头） | 配置说明齐全 |
 | `tray/` | 本机轻量后台：Win32 原生托盘 + 状态角标 + 状态面板，守护 Host 进程 | ✅ 冒烟通过，约 53 MB 常驻 |
-| `docs/` | 实测证据、架构、手机端方案、App 对接清单 | 完整 |
+| `app/patches/` | 原生 App + Host 自动直连补丁（二维码带 `shareCode`、5 处请求自动带 `X-Share-Code`） | ✅ 已落地，TS 编译 0 错误；APK 待 SDK 打包 |
+| `docs/` | 实测证据、架构、手机端方案、App 对接与自动直连 | 完整 |
 
 ## 已验证的事实（详见 docs/FINDINGS.md）
 
@@ -82,8 +83,9 @@ PORT=3000 node bridge/server.js
 - ✅ **聊天文本收发已实测通过**：`runtime.command` + `user_message` 发出后，Codex 经中转站真实回复「收到」，完整 `turn.started` / `message.delta` / `message.finished` / `turn.finished` 事件流到达客户端；临时网页可直接输入文字发消息。
 - 客户端已复用上游 `EnvelopeReassembler` 处理 `piece` 分片帧，避免大消息 AEAD 误判。
 - ✅ **本机托盘界面与角标后台已就绪（2026-12-24）**：`cd tray && npm install && npm start`；纯 Win32/GDI 实现（koffi 预编译插件），无 Electron/WebView/Qt，启动器常驻约 53 MB。托盘图标右下角角标按连接状态着色（绿=已连接、黄=重连中、红=离线），有活跃会话时显示数字；双击托盘或右键菜单打开状态面板（Host ID、分享码、活跃会话、日志尾部、复制分享码、退出后台），Host 异常退出按 2s→30s 退避自动重启。配置自动读取 `~/.orbis/config.json` 的 `relayUrl` 与 `shareCode`。
-- ⚠️ 2026-12-24 WorkBuddy 客户端升级到 5.13.2 后，此前发布的云端 Relay 链接失效（404「链接已失效」），需要重新部署并同步新 sharecode 到 `~/.orbis/config.json`；`/healthz` 的 200 为平台网关自身存活响应，不能用于判断站点可用。
-- ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验；原生 App 对接补丁清单见 [`docs/APP-INTEGRATION.md`](docs/APP-INTEGRATION.md)。
+- ⚠️ 2026-12-24 WorkBuddy 客户端升级到 5.13.2 后，原云端 Relay 链接失效（404「链接已失效」）；**应在同一应用上原位恢复，保持域名与 sharecode `MHBBZRMUZK` 不变**，不另起新站。`/healthz` 的 200 为平台网关自身存活响应，不能用于判断站点可用。
+- ✅ **原生 App 自动直连补丁已落地（2026-12-24）**：`shareCode` 随二维码进入 App 并落盘到 `hosts/pairings.json`，一次配对后每次打开直接进主界面、自动带 `X-Share-Code` 连接并重连，不再需要重新配对；详见 [`docs/APP-INTEGRATION.md`](docs/APP-INTEGRATION.md)。
+- ⚠️ 手机 Web 控制台当前是最小可用版（贴二维码文本、发消息、看事件），未做推送/灵动岛等原生体验；Kotlin 补丁待 Android SDK 装好后编译 APK 与真机验证。
 - 本项目是个人改造实验，非官方项目；上游升级后 vendored 协议需同步。
 
 ## 许可

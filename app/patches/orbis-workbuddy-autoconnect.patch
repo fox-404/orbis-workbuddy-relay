@@ -1,0 +1,255 @@
+diff --git a/android/app/src/main/java/com/orbising/orbis/HostPairing.kt b/android/app/src/main/java/com/orbising/orbis/HostPairing.kt
+index f4556f7..119bf72 100644
+--- a/android/app/src/main/java/com/orbising/orbis/HostPairing.kt
++++ b/android/app/src/main/java/com/orbising/orbis/HostPairing.kt
+@@ -28,8 +28,10 @@ data class HostPairing(
+     val relayUrl: String,
+     val deviceId: String,
+     val credential: String,
++    /** WorkBuddy 站点网关凭证；一次配对后随凭据落盘，之后打开自动直连。 */
++    val shareCode: String? = null,
+ ) {
+-    fun credential(): DeviceCredential = DeviceCredential(relayUrl, deviceId, credential)
++    fun credential(): DeviceCredential = DeviceCredential(relayUrl, deviceId, credential, shareCode)
+ 
+     fun identity(): HostIdentity = HostIdentity(
+         hostId = hostId,
+diff --git a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+index d8a5208..f530219 100644
+--- a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
++++ b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+@@ -103,6 +103,7 @@ data class PairingQrV2(
+     val psk: String,
+     val exp: Long,
+     val lan: List<LanEndpoint> = emptyList(),
++    val shareCode: String? = null,
+ )
+ 
+ internal fun parsePairingQrV2(raw: String): PairingQrV2? {
+@@ -125,6 +126,7 @@ internal fun parsePairingQrV2(raw: String): PairingQrV2? {
+         psk = payload.psk,
+         exp = payload.exp,
+         lan = payload.lan.filter { it.url() != null }.distinct().take(16),
++        shareCode = payload.shareCode?.trim()?.takeIf(String::isNotEmpty),
+     )
+ }
+ 
+@@ -139,6 +141,7 @@ private data class PairingQrV2Payload(
+     val psk: String,
+     val exp: Long,
+     val lan: List<LanEndpoint> = emptyList(),
++    val shareCode: String? = null,
+ )
+ 
+ /** Returns the rejection reason, or null once the payload started pairing. */
+diff --git a/android/app/src/main/java/com/orbising/orbis/RelayClient.kt b/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
+index 08a9bdb..e38572b 100644
+--- a/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
++++ b/android/app/src/main/java/com/orbising/orbis/RelayClient.kt
+@@ -66,11 +66,16 @@ internal fun String.toHttpBase(): String = trim().removeSuffix("/")
+     .replaceFirst("wss://", "https://", ignoreCase = true)
+     .replaceFirst("ws://", "http://", ignoreCase = true)
+ 
++/** WorkBuddy 站点网关凭证随设备凭据一起持久化，打开 App 即自动附带，无需重复配对。 */
++private fun Request.Builder.withShareCode(shareCode: String?): Request.Builder =
++    shareCode?.trim()?.takeIf(String::isNotEmpty)?.let { header("X-Share-Code", it) } ?: this
++
+ @Serializable
+ data class DeviceCredential(
+     val relayUrl: String,
+     val deviceId: String,
+     val credential: String,
++    val shareCode: String? = null,
+ )
+ 
+ @Serializable
+@@ -311,7 +316,12 @@ class RelayClient internal constructor(
+         return null
+     }
+ 
+-    suspend fun pair(relayUrl: String, code: String, deviceName: String): DeviceCredential = withContext(Dispatchers.IO) {
++    suspend fun pair(
++        relayUrl: String,
++        code: String,
++        deviceName: String,
++        shareCode: String? = null,
++    ): DeviceCredential = withContext(Dispatchers.IO) {
+         requireSupportedRelay(relayUrl)
+         val body = buildJsonObject {
+             put("code", code.trim())
+@@ -319,6 +329,7 @@ class RelayClient internal constructor(
+         }.toString().toRequestBody("application/json".toMediaType())
+         val request = Request.Builder()
+             .url("${relayUrl.toHttpBase()}/v1/pairings")
++            .withShareCode(shareCode)
+             .post(body)
+             .build()
+         http.newCall(request).execute().use { response ->
+@@ -334,7 +345,7 @@ class RelayClient internal constructor(
+                 error(message)
+             }
+             val paired = json.decodeFromString<PairingResponse>(response.body?.string().orEmpty())
+-            DeviceCredential(relayUrl.trimEnd('/'), paired.deviceId, paired.credential)
++            DeviceCredential(relayUrl.trimEnd('/'), paired.deviceId, paired.credential, shareCode?.trim()?.takeIf(String::isNotEmpty))
+         }
+     }
+ 
+@@ -342,6 +353,7 @@ class RelayClient internal constructor(
+         val request = Request.Builder()
+             .url("${device.relayUrl.toHttpBase()}/v1/device")
+             .header("Authorization", "Bearer ${device.credential}")
++            .withShareCode(device.shareCode)
+             .delete()
+             .build()
+         http.newCall(request).execute().use { response ->
+@@ -355,6 +367,7 @@ class RelayClient internal constructor(
+         val request = Request.Builder()
+             .url("${device.relayUrl.toHttpBase().trimEnd('/')}/v1/device/telemetry-consent")
+             .header("Authorization", "Bearer ${device.credential}")
++            .withShareCode(device.shareCode)
+             .get()
+             .build()
+         consentHttp.newCall(request).execute().use { response ->
+@@ -374,6 +387,7 @@ class RelayClient internal constructor(
+         val request = Request.Builder()
+             .url("${device.relayUrl.toHttpBase().trimEnd('/')}/v1/device/telemetry-consent")
+             .header("Authorization", "Bearer ${device.credential}")
++            .withShareCode(device.shareCode)
+             .put(body)
+             .build()
+         consentHttp.newCall(request).execute().use { response ->
+@@ -413,7 +427,10 @@ class RelayClient internal constructor(
+             val detached = disconnectLocked()
+             staleLan = detached.first
+             staleP2p = detached.second
+-            val request = Request.Builder().url("${device.relayUrl.trimEnd('/')}/v1/device").build()
++            val request = Request.Builder()
++                .url("${device.relayUrl.trimEnd('/')}/v1/device")
++                .withShareCode(device.shareCode)
++                .build()
+             trace(
+                 "socket.connect relay=${device.relayUrl} e2e=" +
+                     if (e2eOptions.pairingSession != null) "pair" else "hsk",
+diff --git a/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt b/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt
+index ab578fa..e977d9b 100644
+--- a/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt
++++ b/android/app/src/main/java/com/orbising/orbis/RemoteViewModel.kt
+@@ -160,6 +160,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application)
+                 relayUrl = credential.relayUrl,
+                 deviceId = credential.deviceId,
+                 credential = credential.credential,
++                shareCode = credential.shareCode,
+             ),
+         )
+     }
+@@ -310,7 +311,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application)
+                     return@launch
+                 }
+                 val relay = RelayClient()
+-                val paired = runCatching { relay.pair(relayUrl.trim(), code, Build.MODEL) }.getOrElse { error ->
++                val paired = runCatching { relay.pair(relayUrl.trim(), code, Build.MODEL, qr.shareCode) }.getOrElse { error ->
+                     pairingErrors.value = localizedError(error, L10n.tr("配对失败，请检查中继服务器地址、配对码和网络连接"))
+                     return@launch
+                 }
+@@ -353,6 +354,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application)
+                             relayUrl = paired.relayUrl,
+                             deviceId = paired.deviceId,
+                             credential = paired.credential,
++                            shareCode = qr.shareCode,
+                         ),
+                         makeActive = true,
+                     )
+diff --git a/packages/e2e/src/qr.ts b/packages/e2e/src/qr.ts
+index cfbc391..f3bd4a2 100644
+--- a/packages/e2e/src/qr.ts
++++ b/packages/e2e/src/qr.ts
+@@ -25,6 +25,8 @@ export type PairingQrPayload = {
+   psk: string;
+   exp: number;
+   lan?: PairingQrLanEndpoint[];
++  /** WorkBuddy 站点网关凭证；普通 Relay 不带此字段，向后兼容。 */
++  shareCode?: string;
+ };
+ 
+ export function buildPairingQrPayload(input: {
+@@ -36,6 +38,7 @@ export function buildPairingQrPayload(input: {
+   psk: Uint8Array;
+   expiresAt: number;
+   lan?: readonly PairingQrLanEndpoint[];
++  shareCode?: string | undefined;
+ }): PairingQrPayload {
+   const payload: PairingQrPayload = {
+     v: PAIRING_QR_VERSION,
+@@ -47,6 +50,9 @@ export function buildPairingQrPayload(input: {
+     psk: toBase64Url(input.psk),
+     exp: input.expiresAt,
+   };
++  if (input.shareCode !== undefined && input.shareCode.length > 0) {
++    payload.shareCode = input.shareCode;
++  }
+   if (input.lan !== undefined && input.lan.length > 0) {
+     payload.lan = input.lan.map((entry) => ({ host: entry.host, port: entry.port }));
+   }
+@@ -103,6 +109,9 @@ export function decodePairingQrText(text: string, now?: number): PairingQrPayloa
+     psk,
+     exp,
+   };
++  if (typeof payload.shareCode === "string" && payload.shareCode.length > 0) {
++    result.shareCode = payload.shareCode;
++  }
+   const lan = payload.lan;
+   if (Array.isArray(lan)) {
+     result.lan = lan
+diff --git a/packages/host/src/pairing.ts b/packages/host/src/pairing.ts
+index 912b9a9..556a1e7 100644
+--- a/packages/host/src/pairing.ts
++++ b/packages/host/src/pairing.ts
+@@ -39,9 +39,12 @@ export async function requestPairingCode(input: {
+   fetchImpl?: typeof fetch;
+ }): Promise<{ code: string; expiresInMs: number }> {
+   const doFetch = input.fetchImpl ?? fetch;
++  // WorkBuddy 站点网关会覆写 Authorization 头，改用自定义头传凭证。
++  const headers: Record<string, string> = { "x-orbis-credential": input.adminToken };
++  if (process.env.ORBIS_SHARE_CODE) headers["x-share-code"] = process.env.ORBIS_SHARE_CODE;
+   const response = await doFetch(`${input.httpBase}/v1/pairing-codes`, {
+     method: "POST",
+-    headers: { authorization: `Bearer ${input.adminToken}` },
++    headers,
+   });
+   if (!response.ok) {
+     throw new Error(`Relay 拒绝签发配对码（HTTP ${response.status}）`);
+@@ -78,6 +81,7 @@ export class HostPairingService {
+     lan?: readonly PairingQrLanEndpoint[];
+     now?: number;
+     ttlSeconds?: number;
++    shareCode?: string;
+   }): OpenedPairingWindow {
+     const window = openPairingWindow({
+       hostId: this.#hostId,
+@@ -95,6 +99,10 @@ export class HostPairingService {
+       psk: window.psk,
+       expiresAt: Math.floor(window.expiresAtMs / 1_000),
+       ...(input.lan === undefined ? {} : { lan: input.lan }),
++      // WorkBuddy 站点网关凭证写进二维码，手机一次确认后即可持久保存、日后自动直连。
++      ...(input.shareCode ?? process.env.ORBIS_SHARE_CODE
++        ? { shareCode: input.shareCode ?? process.env.ORBIS_SHARE_CODE }
++        : {}),
+     });
+     return { code: input.code, payload, expiresAtMs: window.expiresAtMs };
+   }
+diff --git a/packages/host/src/relay-client.ts b/packages/host/src/relay-client.ts
+index 7e6745a..f18bb66 100644
+--- a/packages/host/src/relay-client.ts
++++ b/packages/host/src/relay-client.ts
+@@ -66,7 +66,10 @@ function closeWebSocket(socket: WebSocket): Promise<void> {
+ function openWebSocket(relayUrl: string, signal: AbortSignal, timeoutMs = 10_000): Promise<WebSocket> {
+   signal.throwIfAborted();
+   const base = relayUrl.replace(/\/$/, "");
+-  const socket = new WebSocket(`${base}/v1/runtime`);
++  const headers: Record<string, string> = {};
++  const shareCode = process.env.ORBIS_SHARE_CODE;
++  if (shareCode) headers["X-Share-Code"] = shareCode;
++  const socket = new WebSocket(`${base}/v1/runtime`, { headers });
+   return new Promise<WebSocket>((resolve, reject) => {
+     let settled = false;
+     // The authentication deadline only starts after the HTTP upgrade. Bound the
