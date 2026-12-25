@@ -228,7 +228,9 @@ class Launcher {
       ORBIS_DISABLE_UPDATE_CHECK: '1',
     };
     const out = fs.openSync(HOST_LOG, 'a');
-    this.child = spawn(process.execPath, [HOST_SCRIPT, 'host'], {
+    // Windows 上 hostCliProfile().headless=false，必须显式 --codex 才会预启动并注册
+    // Codex 终端后端；否则手机发 runtime.command 会收到 runtime_offline。
+    this.child = spawn(process.execPath, [HOST_SCRIPT, 'host', '--codex'], {
       cwd: ORBIS_ROOT, env, stdio: ['ignore', out, out], windowsHide: true,
     });
     fs.closeSync(out);

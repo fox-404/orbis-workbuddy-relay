@@ -138,10 +138,11 @@ const server = createServer(async (req, res) => {
     if (p === '/v1/dialog-cache' && req.method === 'GET') {
       const bearer = req.headers['x-orbis-credential'];
       const isHost = Boolean(bearer && RUNTIME_CREDENTIAL && safeEqual(bearer, RUNTIME_CREDENTIAL));
-      const cred = bearer ? devicesByCredential.get(hex(bearer)) : null;
+      const cred = bearer ? await resolveDevice(bearer) : null;
       if (!isHost && !cred) return json(res, 401, { error: 'unauthorized' });
       const hostId = cred?.hostId || 'host';
-      const row = await store.loadDialogCache(dialogCacheKey(hostId));
+      let row = await store.loadDialogCache(dialogCacheKey(hostId));
+      if (!row && hostId !== 'host') row = await store.loadDialogCache(dialogCacheKey('host'));
       if (!row || row.expires_at < Date.now()) return json(res, 404, { error: 'cache_miss' });
       return json(res, 200, { cacheKey: row.cache_key, blob: row.blob, updatedAt: row.updated_at, expiresAt: row.expires_at });
     }
@@ -241,16 +242,31 @@ runtimeWss.on('connection', (ws) => {
   });
 });
 
+/** 凭据 Lookup：内存未命中时从云数据库补齐，避免数据库更新后运行中的 Relay 不认新设备。 */
+async function resolveDevice(credential) {
+  const hash = hex(credential ?? '');
+  let cred = devicesByCredential.get(hash);
+  if (!cred && store.mode === 'cloud') {
+    try {
+      for (const row of await store.loadDevices()) {
+        devicesByCredential.set(row.cred_hash, { deviceId: row.device_id, hostId: row.host_id, name: row.name });
+      }
+      cred = devicesByCredential.get(hash);
+    } catch {}
+  }
+  return cred;
+}
+
 // 手机 / Web 控制台连接
 deviceWss.on('connection', (ws) => {
   let device;
   const heartbeat = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.ping(); }, 25_000);
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(raw.toString()); } catch { return send(ws, { type: 'protocol.error', code: 'invalid_message' }); }
     if (!device) {
       if (msg.type !== 'device.authenticate') return send(ws, { type: 'protocol.error', code: 'unauthorized' });
-      const cred = devicesByCredential.get(hex(msg.credential ?? ''));
+      const cred = await resolveDevice(msg.credential);
       if (!cred) return send(ws, { type: 'protocol.error', code: 'unauthorized' });
       device = cred;
       ws.deviceId = cred.deviceId;

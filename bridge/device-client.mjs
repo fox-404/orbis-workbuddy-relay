@@ -59,6 +59,8 @@ export class OrbisDeviceClient {
     // 1. 用配对码换管道凭据
     const base = relayWs.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:');
     const headers = { ...(opts.headers ?? {}) };
+    // 二维码 v2 的 shareCode 是 WorkBuddy 站点网关凭证，自动注入所有 Relay 请求。
+    if (qr.shareCode && !headers['X-Share-Code']) headers['X-Share-Code'] = qr.shareCode;
     const pairingRes = await fetch(`${base}/v1/pairings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
@@ -101,7 +103,11 @@ export class OrbisDeviceClient {
     this.#onEvent({ type: 'paired', deviceId, hostId: this.#hostId });
 
     // 配对成功后 pair 进程会立即退出；保存凭据供常驻 Host 启动后重连握手。
-    this.#saveState = { relayUrl: qr.relayUrl, hostId: this.#hostId, deviceId, credential, pskRoot: toB64(session.pskRoot) };
+    this.#saveState = {
+      relayUrl: qr.relayUrl, hostId: this.#hostId, deviceId, credential,
+      pskRoot: toB64(session.pskRoot),
+      shareCode: qr.shareCode ?? headers['X-Share-Code'] ?? null,
+    };
     memoryState = this.#saveState;
     try {
       await mkdir(dirname(STATE_FILE), { recursive: true });
@@ -124,6 +130,7 @@ export class OrbisDeviceClient {
     this.#hostId = state.hostId;
     this.#deviceId = state.deviceId;
     const headers = { ...(opts.headers ?? {}) };
+    if (state.shareCode && !headers['X-Share-Code']) headers['X-Share-Code'] = state.shareCode;
     const relayWs = (opts.relayBase ?? state.relayUrl).replace(/\/$/, '');
     const url = `${relayWs}/v1/device`;
     this.#ws = new WebSocket(url, { headers });

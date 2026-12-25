@@ -423,9 +423,11 @@ function handleEvent(e) {
       addText('状态', `回合结束（${inner.outcome ?? 'completed'}${inner.durationMs ? '，' + (inner.durationMs / 1000).toFixed(1) + 's' : ''}）`, 'system');
       break;
     case 'session.catalog.page': {
-      const sessions = inner.sessions ?? inner.entries ?? [];
-      const lines = sessions.slice(0, 15).map((s, i) => `${i + 1}. ${s.title || s.name || s.sessionId || JSON.stringify(s)}`);
-      addText('历史会话', lines.length ? `共 ${inner.totalSessions ?? sessions.length} 条：\n${lines.join('\n')}` : '暂无历史会话', 'system', inner);
+      const sessions = inner.page?.sessions ?? inner.sessions ?? inner.entries ?? [];
+      const total = inner.page?.totalSessions ?? inner.totalSessions ?? sessions.length;
+      const lines = sessions.slice(0, 15).map((s, i) =>
+        `${i + 1}. ${s.title || s.name || s.sessionId || s.id || JSON.stringify(s)}`);
+      addText('历史会话', lines.length ? `共 ${total} 条：\n${lines.join('\n')}` : '暂无历史会话', 'system', inner);
       break;
     }
     case 'session.activated':
@@ -513,16 +515,27 @@ document.querySelectorAll('[data-cmd]').forEach((b) => {
       $('msg').focus();
       return;
     }
-    const base = { type: 'runtime.command', protocolVersion: 19, runtimeId: 'codex', commandId: 'cmd-' + (reqId++) };
-    let payload;
+    const rid = 'req-' + (reqId++);
+    let payloads;
     if (cmd === 'catalog') {
-      payload = { ...base, command: { type: 'session.catalog.query', agentKind: null, archived: false } };
+      // 新版协议：先协商目录能力，再按 agentKind=codex 查历史会话。
+      payloads = [
+        { type: 'session.catalog.capabilities.request', protocolVersion: 19, requestId: rid + '-cap' },
+        { type: 'session.catalog.query', protocolVersion: 19, requestId: rid, format: 'v1',
+          query: { text: '', agentKind: 'codex', archived: false, provider: 'all' }, cursor: null, limit: 20 },
+      ];
     } else if (cmd === 'new') {
-      payload = { ...base, command: { type: 'session.activate', target: { type: 'new', agentKind: 'codex' } } };
+      payloads = [{ type: 'session.activate', protocolVersion: 19, requestId: rid,
+        target: { type: 'new', agentKind: 'codex', cwd: 'D:/workbuddy工作文件夹/2026-12-22-16-51-46' } }];
     } else {
-      payload = { ...base, command: { type: 'session.list' } };
+      payloads = [{ type: 'session.list', protocolVersion: 19, requestId: rid }];
     }
-    if (connected) sendPayload(payload); else { $('msg').value = JSON.stringify(payload); toast('连接后可发送，已填入输入框'); }
+    if (connected) {
+      for (const p of payloads) sendPayload(p);
+    } else {
+      $('msg').value = JSON.stringify(payloads.length === 1 ? payloads[0] : payloads[1]);
+      toast('连接后可发送，已填入输入框');
+    }
   };
 });
 
