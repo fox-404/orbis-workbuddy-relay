@@ -54,6 +54,7 @@ const api = {
   DispatchMessageW: user32.func('intptr_t DispatchMessageW(const MSG*)'),
   PostMessageW: user32.func('bool PostMessageW(void*, uint32, uintptr_t, intptr_t)'),
   ShowWindow: user32.func('bool ShowWindow(void*, int32)'),
+  IsWindowVisible: user32.func('bool IsWindowVisible(void*)'),
   UpdateWindow: user32.func('bool UpdateWindow(void*)'),
   DestroyWindow: user32.func('bool DestroyWindow(void*)'),
   SetWindowTextW: user32.func('bool SetWindowTextW(void*, const char16_t*)'),
@@ -255,6 +256,8 @@ class Win32Tray {
       420, 320, 0, 0, this.hInstance, 0));
     if (!this.hwnd) throw new Error('CreateWindowExW 失败');
     this.#buildControls();
+    // 先清掉 Explorer 可能残留的旧图标条目（上一次被强杀没走 NIM_DELETE），再注册新 hwnd。
+    this.#notify(NIM_DELETE);
     this.#notify(NIM_ADD);
     this.timer = setInterval(() => this.#pump(), 25);
     this.timer.unref?.();
@@ -277,8 +280,9 @@ class Win32Tray {
   #wndProc(hwnd, msg, wParam, lParam) {
     if (msg === WM_APP_TRAY) {
       const ev = Number(lParam);
-      if (ev === WM_RBUTTONUP || ev === WM_LBUTTONDBLCLK) {
-        if (ev === WM_LBUTTONDBLCLK) { this.show(); return 0; }
+      if (ev === WM_RBUTTONUP || ev === WM_LBUTTONUP || ev === WM_LBUTTONDBLCLK) {
+        // 单击/双击图标都直接打开状态面板，右键才弹菜单。
+        if (ev === WM_LBUTTONUP || ev === WM_LBUTTONDBLCLK) { this.show(); return 0; }
         const pt = { x: 0, y: 0 };
         api.GetCursorPos(pt);
         const menu = num(api.CreatePopupMenu());
@@ -375,19 +379,16 @@ class Win32Tray {
 
   /** 状态面板默认跟着右下角托盘图标弹出，不再固定在屏幕左上角 (120,100)。 */
   #placeNearTray() {
+    // 进程是 DPI-unaware：GetSystemMetrics / GetCursorPos / MoveWindow 全部使用逻辑像素，
+    // 而 Shell_NotifyIconGetRect 在 150% 缩放下返回物理像素，两者混用会把窗口算到屏幕中间。
+    // 托盘图标固定在任务栏右下角，直接按逻辑屏幕右下角定位即可，无需跨坐标系。
     try {
-      const ni = {
-        cbSize: koffi.sizeof(NOTIFYICONIDENTIFIER), hWnd: this.hwnd, uID: 1,
-        guidItem: { Data1: 0, Data2: 0, Data3: 0, Data4: new Uint8Array(8) },
-      };
-      const icon = { left: 0, top: 0, right: 0, bottom: 0 };
-      if (api.Shell_NotifyIconGetRect(ni, icon) !== 0) return;
       const wr = { left: 0, top: 0, right: 0, bottom: 0 };
       if (!api.GetWindowRect(this.hwnd, wr)) return;
       const w = wr.right - wr.left, h = wr.bottom - wr.top;
       const sw = api.GetSystemMetrics(0), sh = api.GetSystemMetrics(1);
-      const x = Math.max(0, Math.min(icon.right - w, sw - w));
-      const y = Math.max(0, Math.min(icon.top - h - 8, sh - h));
+      const x = Math.max(0, sw - w - 16);
+      const y = Math.max(0, sh - h - 48);
       api.MoveWindow(this.hwnd, x, y, w, h, true);
     } catch {}
   }
@@ -395,8 +396,14 @@ class Win32Tray {
   show() {
     this.visible = true;
     this.#placeNearTray();
-    api.ShowWindow(this.hwnd, SW_SHOW);
+    const ok = api.ShowWindow(this.hwnd, SW_SHOW);
     api.SetForegroundWindow(this.hwnd);
+    try {
+      const wr = { left: 0, top: 0, right: 0, bottom: 0 };
+      api.GetWindowRect(this.hwnd, wr);
+      require('fs').appendFileSync(require('path').join(require('os').homedir(), '.orbis', 'tray.log'),
+        `[${new Date().toISOString()}] show hwnd=${this.hwnd} ok=${ok} visible=${api.IsWindowVisible(this.hwnd)} rect=${wr.left},${wr.top},${wr.right},${wr.bottom}\n`);
+    } catch {}
     this.onShow();
   }
 
