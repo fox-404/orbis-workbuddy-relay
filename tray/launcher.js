@@ -17,7 +17,20 @@ const DIAG_FILE = path.join(HOME_ORBIS, 'diagnostics.ndjson');
 const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
 const LOOPBACK_FILE = path.join(HOME_ORBIS, 'loopback.json');
 const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
-const DEFAULT_CODEX_ENTRY = 'C:/Users/fox/AppData/Local/OpenAI/Codex/bin/9ba5b172ef014cdf/codex.exe';
+// Codex Desktop 升级会更换 bin/<hash>/ 目录，硬编码版本路径会失效；启动时动态选最新的 codex.exe。
+function detectCodexEntry() {
+  try {
+    const binDir = path.join(os.homedir(), 'AppData', 'Local', 'OpenAI', 'Codex', 'bin');
+    const found = fs.readdirSync(binDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => path.join(binDir, d.name, 'codex.exe'))
+      .filter((p) => fs.existsSync(p))
+      .map((p) => ({ p, m: fs.statSync(p).mtimeMs }))
+      .sort((a, b) => b.m - a.m);
+    if (found.length) return found[0].p.replace(/\\/g, '/');
+  } catch {}
+  return '';
+}
 const DEFAULT_SHARE_CODE = 'B3PFOZ6IUG';
 const DEFAULT_RELAY = 'wss://orbis-workbuddy-relay.app.workbuddy.host';
 
@@ -28,7 +41,7 @@ function readConfig() {
 const LOCAL_CFG = readConfig();
 const ORBIS_ROOT = process.env.ORBIS_ROOT || DEFAULT_ORBIS_ROOT;
 const HOST_SCRIPT = process.env.ORBIS_HOST_SCRIPT || path.join(ORBIS_ROOT, 'packages', 'host', 'dist', 'cli.js');
-const CODEX_ENTRY = process.env.ORBIS_CODEX_ENTRY || DEFAULT_CODEX_ENTRY;
+const CODEX_ENTRY = process.env.ORBIS_CODEX_ENTRY || detectCodexEntry();
 const SHARE_CODE = process.env.ORBIS_SHARE_CODE || LOCAL_CFG.shareCode || DEFAULT_SHARE_CODE;
 const RELAY_URL = process.env.ORBIS_RELAY_URL || LOCAL_CFG.relayUrl || DEFAULT_RELAY;
 
