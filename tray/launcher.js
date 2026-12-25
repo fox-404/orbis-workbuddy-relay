@@ -15,6 +15,7 @@ const HOME_ORBIS = path.join(os.homedir(), '.orbis');
 const HOST_LOG = path.join(HOME_ORBIS, 'host.log');
 const DIAG_FILE = path.join(HOME_ORBIS, 'diagnostics.ndjson');
 const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
+const LOOPBACK_FILE = path.join(HOME_ORBIS, 'loopback.json');
 const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
 const DEFAULT_CODEX_ENTRY = 'C:/Users/fox/AppData/Local/OpenAI/Codex/bin/9ba5b172ef014cdf/codex.exe';
 const DEFAULT_SHARE_CODE = 'B3PFOZ6IUG';
@@ -56,6 +57,38 @@ function releaseSingleInstance() {
   try {
     if (fs.readFileSync(LOCK_FILE, 'utf8').trim() === String(process.pid)) fs.unlinkSync(LOCK_FILE);
   } catch {}
+}
+
+/**
+ * 清理陈旧 Host 单实例锁：Orbis 用 loopback.json 的 pid 判断「本机是否已有 Host」，
+ * 但 Windows 会复用已退出进程的 PID（例如复用给 Stretchly），导致新 Host 永远
+ * 报「此状态目录已有正在运行的 Host」。只有 PID 存活且 loopback 端口仍可连接才算真活。
+ */
+function isLoopbackPortOpen(url) {
+  return new Promise((resolve) => {
+    try {
+      const u = new URL(url);
+      const net = require('net');
+      const sock = net.connect({ host: u.hostname || '127.0.0.1', port: Number(u.port) });
+      const done = (ok) => { sock.destroy(); resolve(ok); };
+      sock.setTimeout(400, () => done(false));
+      sock.once('connect', () => done(true));
+      sock.once('error', () => done(false));
+    } catch { resolve(false); }
+  });
+}
+
+async function clearStaleLoopback() {
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(LOOPBACK_FILE, 'utf8')); } catch { return; }
+  const pid = Number(raw.pid);
+  if (!pid || pid === process.pid) return;
+  let alive = false;
+  try { process.kill(pid, 0); alive = true; } catch {}
+  if (!alive || !(await isLoopbackPortOpen(raw.url))) {
+    try { fs.unlinkSync(LOOPBACK_FILE); } catch {}
+    fs.appendFileSync(HOST_LOG, `[tray] 已清理陈旧 loopback.json 锁 (pid=${pid}, alive=${alive})\n`);
+  }
 }
 
 function tailText(file, maxBytes = 8192) {
@@ -154,7 +187,9 @@ class Launcher {
     this.guardPid = child.pid;
   }
 
-  spawnHost() {
+  async spawnHost() {
+    if (this.stopping) return;
+    await clearStaleLoopback();
     if (this.stopping) return;
     if (!fs.existsSync(HOST_SCRIPT)) {
       this.tray.setStatus([`状态：找不到 Host 入口`, `路径：${HOST_SCRIPT}`, `分享码：${SHARE_CODE}`]);

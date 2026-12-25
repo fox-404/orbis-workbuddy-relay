@@ -57,7 +57,9 @@ const api = {
   GetDlgItem: user32.func('void* GetDlgItem(void*, int32)'),
   SendMessageW: user32.func('intptr_t SendMessageW(void*, uint32, uintptr_t, intptr_t)'),
   SetForegroundWindow: user32.func('bool SetForegroundWindow(void*)'),
-  GetCursorPos: user32.func('bool GetCursorPos(POINT*)'),
+  // koffi 对 POINT* 默认按 in 传参，不回写 JS 对象；必须标 _Out_ 才能拿到真实光标坐标，
+  // 否则右键菜单恒在 (0,0) 屏幕左上角弹出。
+  GetCursorPos: user32.func('bool GetCursorPos(_Out_ POINT*)'),
   CreatePopupMenu: user32.func('void* CreatePopupMenu()'),
   AppendMenuW: user32.func('bool AppendMenuW(void*, uint32, uintptr_t, const char16_t*)'),
   TrackPopupMenu: user32.func('bool TrackPopupMenu(void*, uint32, int32, int32, int32, void*, void*)'),
