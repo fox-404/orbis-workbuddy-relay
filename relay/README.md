@@ -27,7 +27,7 @@ curl localhost:3000/healthz
 ## 部署到 WorkBuddy 云服务
 
 1. 激活云服务，拿到 publicConfig 的 `endpoint` 和 `publishableKey`；
-2. 创建两张表（见下）；
+2. 创建三张表（见下）；
 3. 用站点发布工具部署本目录，语言 `node`，入口 `server.js`；
 4. 发布后得到 `https://域名/?sharecode=XXX`，把域名和 sharecode 分别交给 Host 和手机端。
 
@@ -46,10 +46,25 @@ create table orbis_devices (
   host_id text,
   name text not null
 );
+
+-- 应用层加密的对话快照（云端只存密文 blob，不解密、不持密钥）
+create table orbis_dialog_cache (
+  cache_key text primary key,
+  blob text not null,
+  updated_at bigint not null,
+  expires_at bigint not null
+);
 ```
 
-两表需开启 RLS 并授予 service 读写（按 WorkBuddy 云服务的 management 流程创建）。若未配置云数据库环境变量，服务自动降级为内存态：重启后需重新扫码配对。
+三表需开启 RLS 并授予 service 读写（按 WorkBuddy 云服务的 management 流程创建）。若未配置云数据库环境变量，服务自动降级为内存态：重启后需重新扫码配对。
 
-## 端到端加密
+## 端到端加密与对话快照缓存
 
 本 Relay 只按 `v2.frame` 的 `envelope.hdr.to` 路由，**不解密 `ct`**。Host 与手机端之间的 E2E 由上游 `@orbis/e2e` 负责，协议版本必须与 Host 一致。
+
+`/v1/dialog-cache` 提供「应用层加密快照」以加快冷启动读写：
+
+- 写入（`PUT`）：仅本机 Host 凭证可上传 `blob`，上限 512 KB、TTL 7 天；
+- 读取（`GET`）：已配对设备凭设备凭据或本机 Host 凭证读取同一 host 的密文；
+- 密钥由 `~/.orbis/web-test-client.json` 的 `pskRoot` 经 HKDF-SHA256 派生，只存在本机两端；云端存储的始终是 AES-256-GCM 密文，不持有解密密钥。
+- 本机同步器 `tray/dialog-cache.js`（启动 3 秒后 + 每 60 秒按变化增量）负责提取最近 Codex 会话并加密上传；`/v1/diag` 的 `dialogCache` 字段显示密文大小与更新时间。

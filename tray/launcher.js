@@ -11,6 +11,7 @@ const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 const { Win32Tray, hideConsole } = require('./win32-ui');
 const { ensureShortcuts, SHORTCUT_PATHS } = require('./make-shortcut');
+const DialogCache = require('./dialog-cache');
 
 const HOME_ORBIS = path.join(os.homedir(), '.orbis');
 const HOST_LOG = path.join(HOME_ORBIS, 'host.log');
@@ -189,6 +190,10 @@ class Launcher {
     setTimeout(() => this.checkConnectivity(), 4000);
     this.connTimer = setInterval(() => this.checkConnectivity(), 30000);
     this.timer = setInterval(() => this.refresh(), 2000);
+    // 应用层加密对话快照：启动后同步一次，之后每 60s 仅在会话/消息数变化时增量上传。
+    this.lastCacheSig = '';
+    setTimeout(() => this.syncDialogCache(), 3000);
+    this.cacheTimer = setInterval(() => this.syncDialogCache(), 60000);
     this.refresh();
     process.on('SIGINT', () => this.shutdown());
     process.on('SIGTERM', () => this.shutdown());
@@ -237,6 +242,26 @@ class Launcher {
       this.tray.setState('reconnecting', '', `Host 退出，${delay / 1000}s 后重启`);
       setTimeout(() => this.spawnHost(), delay);
     });
+  }
+
+  /** 把最近 Codex 会话加密快照同步到云站；云端只存密文，不解密。 */
+  async syncDialogCache() {
+    if (this.stopping || this.cacheSyncing) return;
+    this.cacheSyncing = true;
+    try {
+      const m = DialogCache.snapshotMetrics();
+      const sig = `${m.sessions}:${m.messages}`;
+      if (sig === this.lastCacheSig) return;
+      const r = await DialogCache.sync();
+      this.lastCacheSig = sig;
+      fs.appendFileSync(path.join(HOME_ORBIS, 'dialog-cache.log'),
+        `${new Date().toISOString()} ok sessions=${r.sessions} messages=${r.messages} bytes=${r.bytes}\n`);
+    } catch (e) {
+      fs.appendFileSync(path.join(HOME_ORBIS, 'dialog-cache.log'),
+        `${new Date().toISOString()} fail ${e.message}\n`);
+    } finally {
+      this.cacheSyncing = false;
+    }
   }
 
   /** 每次启动（并每 30s）做全链路连通自检；快捷方式失效时自动重建。 */
@@ -294,6 +319,7 @@ class Launcher {
     this.stopping = true;
     clearInterval(this.timer);
     clearInterval(this.connTimer);
+    clearInterval(this.cacheTimer);
     let guardPid = this.guardPid;
     try {
       guardPid = Number(fs.readFileSync(path.join(HOME_ORBIS, 'tray-guard.lock'), 'utf8').trim()) || guardPid;

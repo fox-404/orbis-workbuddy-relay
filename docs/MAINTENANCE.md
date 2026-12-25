@@ -1,6 +1,6 @@
 # 常驻运行与维护要求
 
-建立时间：2026-12-24 23:20；最后更新：2026-12-25 09:20
+建立时间：2026-12-24 23:20；最后更新：2026-12-25 23:58
 适用范围：Orbis × WorkBuddy 云服务中继的云端站、本机 Windows 托盘软件与 Host。
 
 ## 1. 总原则（必须遵守）
@@ -82,6 +82,7 @@ curl -s -w "\nHTTP %{http_code}\n" -H "X-Share-Code: B3PFOZ6IUG" \
 
 - 云端部署目录：`orbis-cloud-relay/`（与 `orbis-workbuddy-relay/relay/` 内容保持一致），单端口 Node HTTP+WS，入口 `server.js`，依赖 `ws` 与 `@tencent-ai/workbuddy-cloud-sdk`；带 `/` 在线状态页与 `/v1/diag` 真站点探针（2026-12-25 补，打开分享链接不再 404），`/v1/diag` 返回 `storeMode`。
 - **云数据库已开启（2026-12-25 23:51）**：应用 `wbapp_sOYBdqQy0urVryxOh4Kffs`（Orbis WorkBuddy 中继）已激活 WorkBuddy 云服务，建表 `orbis_pairing_codes`、`orbis_devices`（均开 RLS，仅存 SHA256 哈希），`cloud.js` 用 `publicConfig` 初始化 SDK；线上 `/v1/diag` 已返回 `storeMode: "cloud"`。配对码与设备凭据跨云端重启持久化，不再每次重新扫码。其他早期应用（`wbapp_iraWb6uekvITH1T7sQFs4p`、`wbapp_vjbiRJzQ6oI4qFASjhGM0m`）未开启云服务，保持不动。
+- **对话快照缓存（2026-12-25 23:58）**：新增第三张表 `orbis_dialog_cache`（开 RLS）与 `/v1/dialog-cache` 读写接口，只存应用层 AES-256-GCM 密文 blob（上限 512 KB、TTL 7 天），密钥由本机 `pskRoot` 经 HKDF-SHA256 派生，云端不解密、不持密钥。本机托盘同步器 `tray/dialog-cache.js` 在启动 3 秒后与每 60 秒（会话/消息数变化时）提取最近 12 个 Codex 会话、每会话最近 8 条消息加密上传；日志 `~/.orbis/dialog-cache.log`，`/v1/diag` 的 `dialogCache` 字段显示密文大小。Web 控制台登录后先经 `/api/dialog-cache` 解密展示，实现冷启动秒开。手机原生 App 侧消费该缓存的 Kotlin 代码本阶段不推进（理由：需 Android SDK 编译与真机验证），需求变化时可直接复用同一 GET 接口与 pskRoot 派生密钥。
 - **不要取消发布 / 不要删除应用 / 不要关闭站点**；云端只按 `hdr.to` 转发加密帧，零知识、不解密、不充当客户端。
 - 发布工具以 `directory` 决定目标应用；对 `orbis-cloud-relay/` 重新发布会覆盖原链接、保持域名 `orbis-workbuddy-relay.app.workbuddy.host` 与 sharecode `B3PFOZ6IUG` 不变。发布前需用户当次明确要求。
 - `/healthz` 的 200 仅为平台网关 `Pod alive`，不能作为站点在线判据；必须用 `/v1/diag` + `X-Share-Code` 或 `/v1/runtime` WS 升级验证。

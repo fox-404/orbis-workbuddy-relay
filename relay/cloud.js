@@ -1,15 +1,15 @@
 /**
  * WorkBuddy 云服务持久化适配层
  *
- * 用 @tencent-ai/workbuddy-cloud-sdk 的 database 模块存配对码与设备凭据。
- * endpoint / publishableKey 来自 workbuddy_cloud_service 激活后的 publicConfig，
- * 通过环境变量注入（部署时设为环境变量，不写死在代码里）。
+ * 用 @tencent-ai/workbuddy-cloud-sdk 的 database 模块存配对码、设备凭据（仅 SHA256 哈希）
+ * 与应用层加密的对话快照（密文 blob，云端不解密、不持密钥）。
+ * endpoint / publishableKey 通过环境变量注入（部署时设为环境变量，不写死在代码里）。
  *
  * 未配置环境变量时降级为内存态：Relay 重启后需重新扫码配对。
  * 表结构见 README.md。
  */
 let cloud = null;
-const memory = { pairingCodes: [], devices: [] };
+const memory = { pairingCodes: [], devices: [], dialogCache: new Map() };
 
 const USE_CLOUD = Boolean(process.env.WB_CLOUD_ENDPOINT && process.env.WB_CLOUD_PUBLISHABLE_KEY);
 
@@ -26,7 +26,7 @@ if (USE_CLOUD) {
   }
 }
 
-const TABLES = { pairing: 'orbis_pairing_codes', devices: 'orbis_devices' };
+const TABLES = { pairing: 'orbis_pairing_codes', devices: 'orbis_devices', dialog: 'orbis_dialog_cache' };
 
 export async function createStateStore() {
   return {
@@ -39,6 +39,7 @@ export async function createStateStore() {
         const results = await Promise.all([
           cloud.database.from(TABLES.pairing).select('code_hash').limit(1),
           cloud.database.from(TABLES.devices).select('cred_hash').limit(1),
+          cloud.database.from(TABLES.dialog).select('cache_key').limit(1),
         ]);
         const err = results.find((r) => r.error)?.error;
         if (err) throw err;
@@ -75,6 +76,22 @@ export async function createStateStore() {
     async deleteDevice(hash) {
       if (!cloud) { memory.devices = memory.devices.filter(r => r.cred_hash !== hash); return; }
       await cloud.database.from(TABLES.devices).delete().eq('cred_hash', hash);
+    },
+
+    // 应用层加密的对话快照：云端只存密文 blob，不解密也不持密钥
+    async loadDialogCache(key) {
+      if (!cloud) return memory.dialogCache.get(key) ?? null;
+      const { data } = await cloud.database.from(TABLES.dialog)
+        .select('cache_key,blob,updated_at,expires_at').eq('cache_key', key).limit(1);
+      return data?.[0] ?? null;
+    },
+    async saveDialogCache(row) {
+      if (!cloud) { memory.dialogCache.set(row.cache_key, row); return; }
+      await cloud.database.from(TABLES.dialog).upsert(row);
+    },
+    async deleteDialogCache(key) {
+      if (!cloud) { memory.dialogCache.delete(key); return; }
+      await cloud.database.from(TABLES.dialog).delete().eq('cache_key', key);
     },
   };
 }

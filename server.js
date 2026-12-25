@@ -16,7 +16,10 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import { attachRelay } from './relay/server.js';
+const require = createRequire(import.meta.url);
+const DialogCache = require('./tray/dialog-cache.js');
 import { OrbisDeviceClient } from './bridge/device-client.mjs';
 import {
   hasPassword, verifyPassword, rotatePassword,
@@ -159,6 +162,16 @@ const server = createServer(async (req, res) => {
     if (p === '/api/events' && req.method === 'GET') {
       const since = Number(url.searchParams.get('since') ?? 0);
       return json(res, 200, { events: events.filter((e) => e.ts > since) });
+    }
+
+    // 云端加密对话快照：先读密文再在本机用 pskRoot 派生密钥解密，实现冷启动秒开。
+    if (p === '/api/dialog-cache' && req.method === 'GET') {
+      try {
+        const snapshot = await DialogCache.read();
+        return json(res, 200, { ok: true, encryptedAtRest: true, snapshot });
+      } catch (e) {
+        return json(res, 404, { ok: false, error: e.message });
+      }
     }
 
     return json(res, 404, { error: 'not_found' });

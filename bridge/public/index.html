@@ -280,7 +280,26 @@ function showApp() {
     : '首次配对无需密码，成功后将生成强密码。';
   clearTimeout(pollTimer);
   poll();
+  loadDialogCache();
   fetch('/api/health').then((r) => r.json()).then((d) => { if (d.connected) setConnected(true); }).catch(() => {});
+}
+
+/** 冷启动先读云端应用层加密快照，秒开最近会话与对话内容；实时连接后继续叠加事件。 */
+async function loadDialogCache() {
+  try {
+    const r = await api('/api/dialog-cache');
+    if (!r.ok) return;
+    const d = await r.json();
+    const snap = d.snapshot;
+    if (!snap?.sessions?.length) return;
+    const lines = snap.sessions.slice(0, 6).map((s, i) =>
+      `${i + 1}. ${String(s.sessionId).slice(0, 8)} · ${s.messages.length} 条 · ${(s.messages.at(-1)?.text ?? '').slice(0, 70).replace(/\s+/g, ' ')}`);
+    addText('云端加密缓存', `最近 ${snap.sessions.length} 个会话已秒开（云端仅存密文，本机解密）：\n${lines.join('\n')}`, 'system');
+    const latest = snap.sessions[0]?.messages ?? [];
+    for (const m of latest.slice(-4)) {
+      addText(m.role === 'user' ? '你（缓存）' : 'Codex（缓存）', m.text, m.role === 'user' ? 'user' : '');
+    }
+  } catch {}
 }
 async function api(url, opts = {}) {
   const r = await fetch(url, opts);

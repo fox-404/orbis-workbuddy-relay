@@ -23,9 +23,12 @@ const PORT = Number(process.env.PORT ?? 3000);
 const PAIRING_TTL_MS = Number(process.env.ORBIS_PAIRING_TTL_MS ?? 300_000);
 const RUNTIME_CREDENTIAL = process.env.ORBIS_RUNTIME_CREDENTIAL ?? 'orbis-wb-relay-credential';
 const ADMIN_TOKEN = process.env.ORBIS_ADMIN_TOKEN ?? '';
+const DIALOG_CACHE_TTL_MS = Number(process.env.ORBIS_DIALOG_CACHE_TTL_MS ?? 7 * 24 * 3600 * 1000);
+const DIALOG_CACHE_MAX_BYTES = Number(process.env.ORBIS_DIALOG_CACHE_MAX_BYTES ?? 512 * 1024);
 
 const sha256 = (s) => createHash('sha256').update(s).digest();
 const hex = (s) => sha256(s).toString('hex');
+const dialogCacheKey = (hostId) => hex(`orbis-dialog-cache-v1:${hostId}`);
 const safeEqual = (a, b) => {
   const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
   return ba.length === bb.length && timingSafeEqual(ba, bb);
@@ -94,6 +97,7 @@ const server = createServer(async (req, res) => {
 
     // 站点可用性探针：与网关 sharecode 鉴权一起调用，确认是真 Relay 而非平台网关兜底页。
     if (p === '/v1/diag' && req.method === 'GET') {
+      const cache = await store.loadDialogCache(dialogCacheKey('host'));
       return json(res, 200, {
         status: 'ok',
         service: 'orbis-workbuddy-relay',
@@ -102,8 +106,44 @@ const server = createServer(async (req, res) => {
         devices: deviceSockets.size,
         pairingCodes: pairingCodes.size,
         storeMode: store.mode,
+        dialogCache: cache ? { bytes: cache.blob.length, updatedAt: cache.updated_at, encrypted: true } : null,
         time: new Date().toISOString(),
       });
+    }
+
+    // 应用层加密的对话快照：云端只存/取密文 blob，不解密、不持密钥。
+    // 写入仅限本机 Host 凭证；读取凭已配对设备的凭据（或 Host 凭证）定位同一 host 的快照。
+    if (p === '/v1/dialog-cache' && req.method === 'PUT') {
+      const bearer = req.headers['x-orbis-credential'];
+      const isHost = Boolean(bearer && RUNTIME_CREDENTIAL && safeEqual(bearer, RUNTIME_CREDENTIAL))
+        || Boolean(ADMIN_TOKEN && bearer && safeEqual(bearer, ADMIN_TOKEN));
+      if (!isHost) return json(res, 401, { error: 'unauthorized' });
+      const body = await readJson(req);
+      if (typeof body.blob !== 'string' || body.blob.length === 0) {
+        return json(res, 400, { error: 'invalid_request' });
+      }
+      if (Buffer.byteLength(body.blob, 'utf8') > DIALOG_CACHE_MAX_BYTES) {
+        return json(res, 413, { error: 'blob_too_large' });
+      }
+      const row = {
+        cache_key: dialogCacheKey('host'),
+        blob: body.blob,
+        updated_at: Date.now(),
+        expires_at: Date.now() + DIALOG_CACHE_TTL_MS,
+      };
+      await store.saveDialogCache(row);
+      return json(res, 200, { ok: true, cacheKey: row.cache_key, bytes: Buffer.byteLength(body.blob, 'utf8'), expiresAt: row.expires_at });
+    }
+
+    if (p === '/v1/dialog-cache' && req.method === 'GET') {
+      const bearer = req.headers['x-orbis-credential'];
+      const isHost = Boolean(bearer && RUNTIME_CREDENTIAL && safeEqual(bearer, RUNTIME_CREDENTIAL));
+      const cred = bearer ? devicesByCredential.get(hex(bearer)) : null;
+      if (!isHost && !cred) return json(res, 401, { error: 'unauthorized' });
+      const hostId = cred?.hostId || 'host';
+      const row = await store.loadDialogCache(dialogCacheKey(hostId));
+      if (!row || row.expires_at < Date.now()) return json(res, 404, { error: 'cache_miss' });
+      return json(res, 200, { cacheKey: row.cache_key, blob: row.blob, updatedAt: row.updated_at, expiresAt: row.expires_at });
     }
 
     // Host 申请一个配对码
