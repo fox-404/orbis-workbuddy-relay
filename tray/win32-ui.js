@@ -36,6 +36,10 @@ const NOTIFYICONDATAW = koffi.struct('NOTIFYICONDATAW', {
   szInfo: 'char16_t[256]', uTimeout: 'uint32', szInfoTitle: 'char16_t[64]', dwInfoFlags: 'uint32',
   guidItem: GUID, hBalloonIcon: 'void*',
 });
+const RECT = koffi.struct('RECT', { left: 'int32', top: 'int32', right: 'int32', bottom: 'int32' });
+const NOTIFYICONIDENTIFIER = koffi.struct('NOTIFYICONIDENTIFIER', {
+  cbSize: 'uint32', hWnd: 'void*', uID: 'uint32', guidItem: GUID,
+});
 
 const api = {
   GetModuleHandleW: kernel32.func('void* GetModuleHandleW(const char16_t*)'),
@@ -76,6 +80,10 @@ const api = {
   DeleteObject: gdi32.func('bool DeleteObject(void*)'),
   DestroyIcon: user32.func('bool DestroyIcon(void*)'),
   Shell_NotifyIconW: shell32.func('int32 Shell_NotifyIconW(uint32, void*)'),
+  Shell_NotifyIconGetRect: shell32.func('int32 Shell_NotifyIconGetRect(const NOTIFYICONIDENTIFIER*, _Out_ RECT*)'),
+  MoveWindow: user32.func('bool MoveWindow(void*, int32, int32, int32, int32, bool)'),
+  GetWindowRect: user32.func('bool GetWindowRect(void*, _Out_ RECT*)'),
+  GetSystemMetrics: user32.func('int32 GetSystemMetrics(int32)'),
   GetLastError: kernel32.func('uint32 GetLastError()'),
 };
 
@@ -243,7 +251,8 @@ class Win32Tray {
     };
     if (!api.RegisterClassExW(cls)) throw new Error('RegisterClassExW 失败');
     this.hwnd = num(api.CreateWindowExW(0, this.className, this.title, WS_OVERLAPPEDWINDOW,
-      120, 100, 420, 320, 0, 0, this.hInstance, 0));
+      Math.max(0, api.GetSystemMetrics(0) - 436), Math.max(0, api.GetSystemMetrics(1) - 360),
+      420, 320, 0, 0, this.hInstance, 0));
     if (!this.hwnd) throw new Error('CreateWindowExW 失败');
     this.#buildControls();
     this.#notify(NIM_ADD);
@@ -364,8 +373,28 @@ class Win32Tray {
     api.SendMessageW(num(api.GetDlgItem(this.hwnd, ID_LOG)), EM_SETSEL, text.length, text.length);
   }
 
+  /** 状态面板默认跟着右下角托盘图标弹出，不再固定在屏幕左上角 (120,100)。 */
+  #placeNearTray() {
+    try {
+      const ni = {
+        cbSize: koffi.sizeof(NOTIFYICONIDENTIFIER), hWnd: this.hwnd, uID: 1,
+        guidItem: { Data1: 0, Data2: 0, Data3: 0, Data4: new Uint8Array(8) },
+      };
+      const icon = { left: 0, top: 0, right: 0, bottom: 0 };
+      if (api.Shell_NotifyIconGetRect(ni, icon) !== 0) return;
+      const wr = { left: 0, top: 0, right: 0, bottom: 0 };
+      if (!api.GetWindowRect(this.hwnd, wr)) return;
+      const w = wr.right - wr.left, h = wr.bottom - wr.top;
+      const sw = api.GetSystemMetrics(0), sh = api.GetSystemMetrics(1);
+      const x = Math.max(0, Math.min(icon.right - w, sw - w));
+      const y = Math.max(0, Math.min(icon.top - h - 8, sh - h));
+      api.MoveWindow(this.hwnd, x, y, w, h, true);
+    } catch {}
+  }
+
   show() {
     this.visible = true;
+    this.#placeNearTray();
     api.ShowWindow(this.hwnd, SW_SHOW);
     api.SetForegroundWindow(this.hwnd);
     this.onShow();
