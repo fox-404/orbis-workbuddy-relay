@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
-const { Win32Tray } = require('./win32-ui');
+const { Win32Tray, hideConsole } = require('./win32-ui');
 
 const HOME_ORBIS = path.join(os.homedir(), '.orbis');
 const HOST_LOG = path.join(HOME_ORBIS, 'host.log');
@@ -128,6 +128,7 @@ class Launcher {
   }
 
   start() {
+    hideConsole();
     acquireSingleInstance();
     this.tray.start();
     this.tray.setStatus(['状态：启动中', 'Host ID：—', `分享码：${SHARE_CODE}`]);

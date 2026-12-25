@@ -385,4 +385,11 @@ class Win32Tray {
   }
 }
 
-module.exports = { Win32Tray, makeBadgeIcon, setClipboard };
+function hideConsole() {
+  try {
+    const hwnd = num(user32.func('void* GetConsoleWindow()')());
+    if (hwnd) api.ShowWindow(hwnd, 0);
+  } catch {}
+}
+
+module.exports = { Win32Tray, makeBadgeIcon, setClipboard, hideConsole };

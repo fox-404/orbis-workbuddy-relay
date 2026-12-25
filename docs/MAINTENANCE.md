@@ -1,6 +1,6 @@
 # 常驻运行与维护要求
 
-建立时间：2026-12-24 23:20；最后更新：2026-12-24 23:35
+建立时间：2026-12-24 23:20；最后更新：2026-12-25 09:20
 适用范围：Orbis × WorkBuddy 云服务中继的云端站、本机 Windows 托盘软件与 Host。
 
 ## 1. 总原则（必须遵守）
@@ -28,6 +28,7 @@
 | 桌面快捷方式 | `C:\Users\fox\Desktop\Orbis Host.lnk` |
 | 开始菜单快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Orbis Host.lnk` |
 | 开机自启快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Orbis Host.lnk` |
+| 登录自启注册表项 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OrbisHostDaemon`（直接启动 `node.exe launcher.js`，`launcher.js` 会调用 `hideConsole()` 隐藏控制台窗口） |
 
 托盘图标右下角角标：绿=已连接、黄=重连中、红=离线；有活跃会话时显示数字。双击或右键展开状态面板（Host ID、分享码、云端 Relay、活跃会话、日志尾部、复制配对码、隐藏到托盘、退出后台）。
 
@@ -53,6 +54,14 @@
 
 自恢复实测（2026-12-24 23:23）：强杀 launcher PID 32056 → guard PID 3300 在 3 秒内拉起新 launcher PID 2396，`tray.lock` 自动更新，进程存活。
 
+### 2.2.1 已知风险：会话结束导致后台被清理（2026-12-25 实测）
+
+2026-12-25 09:16 检查发现：云端站正常（`/v1/diag` 200），但本机 launcher / guard / Host 三个进程隔夜全部消失，`tray.lock` 仍是旧 PID 30436（无 `NIM_DELETE` 日志，属于被强杀）。系统并未重启（uptime 20h52m），推断是 WorkBuddy 会话结束时清理了由工具派生的进程树。
+
+当前加固：Startup 快捷方式 + HKCU Run 键双登录自启；`launcher.js` 启动时自动隐藏控制台窗口。
+
+**仍存在的缺口**：本环境安全策略拦截 `schtasks.exe` 与 COM 实例化，无法在这里注册「每 3 分钟拉起」的 Windows 计划任务，因此**登录状态下**若后台被外力终止，不会自动拉回。恢复方式：双击桌面 `Orbis Host.lnk`，或注销后重新登录。若要启用 3 分钟级计划任务看护，需在安全中心放行 `schtasks.exe` 后执行一次注册（任务命令：`node.exe "D:\...\tray\launcher.js"`，每 3 分钟，交互式令牌，隐藏运行）。
+
 ### 2.3 日常检查命令
 
 ```bash
@@ -69,7 +78,7 @@ curl -s -w "\nHTTP %{http_code}\n" -H "X-Share-Code: B3PFOZ6IUG" \
 
 ## 3. 云端站维护要求
 
-- 云端部署目录：`orbis-cloud-relay/`（与 `orbis-workbuddy-relay/relay/` 内容保持一致），单端口 Node HTTP+WS，入口 `server.js`，依赖 `ws`；带 `/v1/diag` 真站点探针。
+- 云端部署目录：`orbis-cloud-relay/`（与 `orbis-workbuddy-relay/relay/` 内容保持一致），单端口 Node HTTP+WS，入口 `server.js`，依赖 `ws`；带 `/` 在线状态页与 `/v1/diag` 真站点探针（2026-12-25 补，打开分享链接不再 404）。
 - **不要取消发布 / 不要删除应用 / 不要关闭站点**；云端只按 `hdr.to` 转发加密帧，零知识、不解密、不充当客户端。
 - 发布工具以 `directory` 决定目标应用；对 `orbis-cloud-relay/` 重新发布会覆盖原链接、保持域名 `orbis-workbuddy-relay.app.workbuddy.host` 与 sharecode `B3PFOZ6IUG` 不变。发布前需用户当次明确要求。
 - `/healthz` 的 200 仅为平台网关 `Pod alive`，不能作为站点在线判据；必须用 `/v1/diag` + `X-Share-Code` 或 `/v1/runtime` WS 升级验证。

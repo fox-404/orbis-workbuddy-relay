@@ -77,6 +77,17 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://relay.invalid');
     const p = url.pathname;
 
+    if (p === '/' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end('<!doctype html><meta charset="utf-8"><title>Orbis WorkBuddy Relay</title>'
+        + '<body style="font:14px/1.7 system-ui;margin:40px;color:#223">'
+        + '<h2>Orbis WorkBuddy Relay · 在线</h2>'
+        + '<p>纯加密帧中转站（零知识，不解密）。手机端请使用 Orbis App 或本机网页控制台连接，'
+        + '本机 Host 由托盘后台常驻。</p>'
+        + `<p>protocolVersion: 19 · hosts: ${runtimes.size} · devices: ${deviceSockets.size}</p>`
+        + '<p><a href="/v1/diag">/v1/diag</a></p></body>');
+    }
+
     if (p === '/healthz' && req.method === 'GET') {
       return json(res, 200, { status: 'ok', hosts: runtimes.size, devices: deviceSockets.size });
     }
