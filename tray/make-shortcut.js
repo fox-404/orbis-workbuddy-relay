@@ -2,7 +2,8 @@
 /**
  * 生成标准 Windows .lnk 快捷方式（MS-SHLLINK，纯 Node，无 COM / 外部依赖）。
  * 用法：node tray/make-shortcut.js
- * 目标：wscript.exe "start-hidden.vbs"（隐藏控制台启动 launcher.js）
+ * 目标：node.exe "launcher.js"（直接启动，绕开 wscript.exe 被安全策略拦截的问题；
+ *       launcher.js 启动即调用 hideConsole() 隐藏控制台，ShowCommand=7 最小化启动）
  */
 const fs = require('fs');
 const path = require('path');
@@ -21,7 +22,7 @@ function strData(text) {
   return Buffer.concat([len, buf]);
 }
 
-function makeShortcut({ target, args, workingDir, icon, description }) {
+function makeShortcut({ target, args, workingDir, icon, description, showCommand = 1 }) {
   const header = Buffer.alloc(76);
   header.writeUInt32LE(76, 0x00);
   Buffer.from('0114020000000000c000000000000046', 'hex').copy(header, 0x04);
@@ -32,7 +33,7 @@ function makeShortcut({ target, args, workingDir, icon, description }) {
   // 0x1C..0x33: Creation/Access/Write FILETIME = 0
   header.writeUInt32LE(0, 0x34); // FileSize
   header.writeUInt32LE(0, 0x38); // IconIndex
-  header.writeUInt32LE(1, 0x3C); // ShowCommand = SW_SHOWNORMAL
+  header.writeUInt32LE(showCommand, 0x3C); // ShowCommand (7 = SW_SHOWMINNOACTIVE)
   header.writeUInt16LE(0, 0x40); // HotKey
   header.writeUInt16LE(0, 0x42); // Reserved1
   header.writeUInt32LE(0, 0x44); // Reserved2
@@ -67,28 +68,49 @@ function makeShortcut({ target, args, workingDir, icon, description }) {
   return Buffer.concat([header, body]);
 }
 
-if (require.main === module) {
-  const tray = __dirname;
-  const vbs = path.join(tray, 'start-hidden.vbs');
-  const ico = path.join(tray, 'orbis.ico');
-  const home = process.env.USERPROFILE;
-  const appData = process.env.APPDATA;
-  const targets = [
-    path.join(home, 'Desktop', 'Orbis Host.lnk'),
-    path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Orbis Host.lnk'),
-    path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Orbis Host.lnk'),
-  ];
-  const content = makeShortcut({
-    target: 'C:\\Windows\\System32\\wscript.exe',
-    args: `"${vbs}"`,
-    workingDir: tray,
-    icon: `${ico},0`,
+const TRAY = __dirname;
+const NODE_EXE = process.execPath;
+const LAUNCHER = path.join(TRAY, 'launcher.js');
+const SHORTCUT_PATHS = [
+  path.join(process.env.USERPROFILE, 'Desktop', 'Orbis Host.lnk'),
+  path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Orbis Host.lnk'),
+  path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'Orbis Host.lnk'),
+];
+
+function makeLauncherShortcut() {
+  return makeShortcut({
+    target: NODE_EXE,
+    args: `"${LAUNCHER}"`,
+    workingDir: TRAY,
+    icon: `${path.join(TRAY, 'orbis.ico')},0`,
     description: 'Orbis Host · WorkBuddy 云端中继',
+    showCommand: 7,
   });
-  for (const out of targets) {
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, content);
-    console.log('LNK', out, content.length, 'bytes');
-  }
 }
-module.exports = { makeShortcut };
+
+/** 每次启动校验三处快捷方式；缺失或仍指向旧 wscript.exe 链时自动重建。返回 repaired 路径列表。 */
+function ensureShortcuts() {
+  const content = makeLauncherShortcut();
+  const targetNeedle = Buffer.from(`${NODE_EXE}\0`, 'latin1');
+  const argsNeedle = Buffer.from(LAUNCHER, 'utf16le');
+  const repaired = [];
+  for (const out of SHORTCUT_PATHS) {
+    let ok = false;
+    try {
+      const buf = fs.readFileSync(out);
+      ok = buf.includes(targetNeedle) && buf.includes(argsNeedle);
+    } catch {}
+    if (!ok) {
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, content);
+      repaired.push(out);
+    }
+  }
+  return repaired;
+}
+
+if (require.main === module) {
+  for (const out of ensureShortcuts()) console.log('LNK repaired:', out);
+  console.log('LNK ok:', SHORTCUT_PATHS.length, 'entries,', makeLauncherShortcut().length, 'bytes');
+}
+module.exports = { makeShortcut, makeLauncherShortcut, ensureShortcuts, SHORTCUT_PATHS };

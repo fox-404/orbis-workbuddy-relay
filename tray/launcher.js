@@ -10,12 +10,15 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFileSync } = require('child_process');
 const { Win32Tray, hideConsole } = require('./win32-ui');
+const { ensureShortcuts, SHORTCUT_PATHS } = require('./make-shortcut');
 
 const HOME_ORBIS = path.join(os.homedir(), '.orbis');
 const HOST_LOG = path.join(HOME_ORBIS, 'host.log');
 const DIAG_FILE = path.join(HOME_ORBIS, 'diagnostics.ndjson');
 const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
 const LOOPBACK_FILE = path.join(HOME_ORBIS, 'loopback.json');
+const CONNECTIVITY_FILE = path.join(HOME_ORBIS, 'connectivity.json');
+const CONNECTIVITY_LOG = path.join(HOME_ORBIS, 'connectivity.log');
 const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
 // Codex Desktop 升级会更换 bin/<hash>/ 目录，硬编码版本路径会失效；启动时动态选最新的 codex.exe。
 function detectCodexEntry() {
@@ -181,6 +184,10 @@ class Launcher {
     this.tray.setState('reconnecting', '', 'Orbis Host 启动中');
     this.spawnGuard();
     this.spawnHost();
+    // 每次启动先自检快捷方式与连通性，Host 连接需要几秒，延后 4s 做首次判定
+    this.checkConnectivity();
+    setTimeout(() => this.checkConnectivity(), 4000);
+    this.connTimer = setInterval(() => this.checkConnectivity(), 30000);
     this.timer = setInterval(() => this.refresh(), 2000);
     this.refresh();
     process.on('SIGINT', () => this.shutdown());
@@ -232,6 +239,39 @@ class Launcher {
     });
   }
 
+  /** 每次启动（并每 30s）做全链路连通自检；快捷方式失效时自动重建。 */
+  async checkConnectivity() {
+    const repaired = ensureShortcuts();
+    const hostAlive = !!this.child;
+    const codexOk = Boolean(CODEX_ENTRY) && fs.existsSync(CODEX_ENTRY);
+    const shortcutsOk = SHORTCUT_PATHS.every((p) => fs.existsSync(p));
+    let relayOk = false, cloudStore = 'unknown', hosts = 0, relayErr = '';
+    try {
+      const diagUrl = `${RELAY_URL.replace(/^wss:/, 'https:')}/v1/diag?sharecode=${encodeURIComponent(SHARE_CODE)}`;
+      const res = await fetch(diagUrl, { signal: AbortSignal.timeout(7000) });
+      if (res.ok) {
+        const d = await res.json();
+        relayOk = d.status === 'ok' && d.hosts >= 1;
+        cloudStore = d.storeMode || 'memory';
+        hosts = d.hosts ?? 0;
+      } else relayErr = `HTTP ${res.status}`;
+    } catch (e) { relayErr = e.message; }
+    const ok = relayOk && hostAlive && codexOk && shortcutsOk;
+    const result = {
+      time: new Date().toISOString(),
+      ok, relayOk, hostAlive, codexOk, shortcutsOk,
+      cloudStore, hosts, repairedShortcuts: repaired, relayErr,
+      summary: `自检${ok ? '✓' : '✗'} 云端${relayOk ? '✓' : '✗'} Host${hostAlive ? '✓' : '✗'} Codex${codexOk ? '✓' : '✗'} 快捷方式${shortcutsOk ? '✓' : '✗'}`,
+    };
+    try { fs.writeFileSync(CONNECTIVITY_FILE, JSON.stringify(result, null, 2)); } catch {}
+    try {
+      fs.appendFileSync(CONNECTIVITY_LOG,
+        `[${result.time}] ${result.summary} store=${cloudStore} hosts=${hosts} repaired=${repaired.length}${relayErr ? ' err=' + relayErr : ''}\n`);
+    } catch {}
+    this.connectivity = result;
+    return result;
+  }
+
   refresh() {
     if (!this.guardPid || !isPidAlive(this.guardPid)) this.spawnGuard();
     const s = readStatus();
@@ -242,7 +282,7 @@ class Launcher {
       : 'Orbis Host 未运行';
     this.tray.setState(state, s.badge, tip);
     this.tray.setStatus([
-      `状态：${s.stateText}${alive ? '' : '（进程未运行）'}　活跃会话：${s.activeSessions}`,
+      `状态：${s.stateText}${alive ? '' : '（进程未运行）'}　活跃会话：${s.activeSessions}　${this.connectivity?.summary || '自检中…'}`,
       `Host ID：${s.hostId}`,
       `云端 Relay：${RELAY_URL}　分享码：${SHARE_CODE}`,
     ]);
@@ -253,6 +293,7 @@ class Launcher {
     if (this.stopping) return;
     this.stopping = true;
     clearInterval(this.timer);
+    clearInterval(this.connTimer);
     let guardPid = this.guardPid;
     try {
       guardPid = Number(fs.readFileSync(path.join(HOME_ORBIS, 'tray-guard.lock'), 'utf8').trim()) || guardPid;

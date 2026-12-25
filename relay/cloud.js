@@ -34,9 +34,19 @@ export async function createStateStore() {
 
     async init() {
       if (!cloud) return;
-      // 表应由 management 流程预先创建（见 README）。这里只探测存在性，不执行 DDL。
-      const { error } = await cloud.database.from(TABLES.pairing).select('code_hash').limit(1);
-      if (error) console.warn('云数据库表不可用，降级为内存态:', error.message);
+      // 表由 management 流程预先创建（见 README）。这里只探测存在性，不执行 DDL。
+      try {
+        const results = await Promise.all([
+          cloud.database.from(TABLES.pairing).select('code_hash').limit(1),
+          cloud.database.from(TABLES.devices).select('cred_hash').limit(1),
+        ]);
+        const err = results.find((r) => r.error)?.error;
+        if (err) throw err;
+        console.log('[relay] 云数据库已就绪 (cloud mode)');
+      } catch (e) {
+        console.warn('[relay] 云数据库不可用，降级为内存态:', e.message);
+        cloud = null;
+      }
     },
 
     async loadPairingCodes() {

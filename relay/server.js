@@ -101,6 +101,7 @@ const server = createServer(async (req, res) => {
         hosts: runtimes.size,
         devices: deviceSockets.size,
         pairingCodes: pairingCodes.size,
+        storeMode: store.mode,
         time: new Date().toISOString(),
       });
     }

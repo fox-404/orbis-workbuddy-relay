@@ -23,8 +23,8 @@
 | 主程序 | `tray/launcher.js`（托盘 + 角标 + 状态面板 + Host 守护） |
 | 看护进程 | `tray/guard.js`（极轻量，与主进程互保） |
 | 自定义图标 | `tray/orbis.ico`（64×64，`node tray/make-icon.js` 可重建） |
-| 无窗口启动脚本 | `tray/start-hidden.vbs` |
-| 快捷方式生成 | `tray/make-shortcut.js`（`node tray/make-shortcut.js` 可重建） |
+| 备用无窗口启动脚本 | `tray/start-hidden.vbs`（仅作备用；快捷方式已不再经过 wscript） |
+| 快捷方式生成 | `tray/make-shortcut.js`（`node tray/make-shortcut.js` 可重建，启动时 `ensureShortcuts()` 自动校验并修复） |
 | 桌面快捷方式 | `C:\Users\fox\Desktop\Orbis Host.lnk` |
 | 开始菜单快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Orbis Host.lnk` |
 | 开机自启快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Orbis Host.lnk` |
@@ -46,7 +46,9 @@
 | --- | --- | --- |
 | Host 崩溃 | `launcher.js` 的 `spawnHost()` 监听 `exit`，2s→30s 指数退避重启 | 2~30 秒 |
 | 托盘主进程异常死亡 | `guard.js` 每 3 秒读 `~/.orbis/tray.lock` 检查 PID，死亡即 `detached + windowsHide` 拉起新 launcher；主进程每 2 秒反向看护 guard | ≤ 3 秒 |
-| 注销 / 重启电脑 | Startup 文件夹的 `Orbis Host.lnk` 登录时自动无窗口启动 | 登录即起 |
+| 注销 / 重启电脑 | Startup 文件夹的 `Orbis Host.lnk` 登录时直接启动 `node.exe launcher.js`（最小化 + `hideConsole()` 无黑窗） | 登录即起 |
+
+**启动自检（2026-12-25 补）**：`launcher.js` 每次启动立即、4 秒后、以及每 30 秒做一次全链路自检（云端 `/v1/diag` 的 `status/hosts/storeMode`、Host 进程、Codex 入口、三处快捷方式）；快捷方式缺失或仍指向旧 `wscript.exe` 链时自动重建。结果写入 `~/.orbis/connectivity.json` 与 `~/.orbis/connectivity.log`，并显示在状态面板第一行。
 
 单实例锁：`~/.orbis/tray.lock`（主进程）与 `~/.orbis/tray-guard.lock`（看护进程）。重复启动会自动退出，不会叠开多个托盘。通过托盘「退出后台」是**主动退出**，会先终止 guard 再释放锁，不会被自动拉回；任何其他方式导致进程消失均视为异常并自动恢复。
 
@@ -78,7 +80,8 @@ curl -s -w "\nHTTP %{http_code}\n" -H "X-Share-Code: B3PFOZ6IUG" \
 
 ## 3. 云端站维护要求
 
-- 云端部署目录：`orbis-cloud-relay/`（与 `orbis-workbuddy-relay/relay/` 内容保持一致），单端口 Node HTTP+WS，入口 `server.js`，依赖 `ws`；带 `/` 在线状态页与 `/v1/diag` 真站点探针（2026-12-25 补，打开分享链接不再 404）。
+- 云端部署目录：`orbis-cloud-relay/`（与 `orbis-workbuddy-relay/relay/` 内容保持一致），单端口 Node HTTP+WS，入口 `server.js`，依赖 `ws` 与 `@tencent-ai/workbuddy-cloud-sdk`；带 `/` 在线状态页与 `/v1/diag` 真站点探针（2026-12-25 补，打开分享链接不再 404），`/v1/diag` 返回 `storeMode`。
+- **云数据库已开启（2026-12-25 23:51）**：应用 `wbapp_sOYBdqQy0urVryxOh4Kffs`（Orbis WorkBuddy 中继）已激活 WorkBuddy 云服务，建表 `orbis_pairing_codes`、`orbis_devices`（均开 RLS，仅存 SHA256 哈希），`cloud.js` 用 `publicConfig` 初始化 SDK；线上 `/v1/diag` 已返回 `storeMode: "cloud"`。配对码与设备凭据跨云端重启持久化，不再每次重新扫码。其他早期应用（`wbapp_iraWb6uekvITH1T7sQFs4p`、`wbapp_vjbiRJzQ6oI4qFASjhGM0m`）未开启云服务，保持不动。
 - **不要取消发布 / 不要删除应用 / 不要关闭站点**；云端只按 `hdr.to` 转发加密帧，零知识、不解密、不充当客户端。
 - 发布工具以 `directory` 决定目标应用；对 `orbis-cloud-relay/` 重新发布会覆盖原链接、保持域名 `orbis-workbuddy-relay.app.workbuddy.host` 与 sharecode `B3PFOZ6IUG` 不变。发布前需用户当次明确要求。
 - `/healthz` 的 200 仅为平台网关 `Pod alive`，不能作为站点在线判据；必须用 `/v1/diag` + `X-Share-Code` 或 `/v1/runtime` WS 升级验证。
@@ -92,5 +95,5 @@ WorkBuddy 客户端升级到 5.13.2 后，旧站 `orbis-relay-wb.app.workbuddy.h
 1. 云端站在线：`https://orbis-workbuddy-relay.app.workbuddy.host/v1/diag` 带 `X-Share-Code: B3PFOZ6IUG` 返回 200；
 2. 本机常驻：`node tray/launcher.js`（或双击桌面 `Orbis Host.lnk`），确认 `tray.lock` 与 `tray-guard.lock` 均有存活 PID；
 3. Host 日志出现 `relay connected`，`~/.orbis/tray.log` 最新 `NIM_ADD ok=1`，托盘角标转绿；
-4. 确认 Startup 快捷方式仍在 `%APPDATA%\...\Startup\Orbis Host.lnk`，保证下次登录自启；
+4. 确认 Startup 快捷方式仍在 `%APPDATA%\...\Startup\Orbis Host.lnk` 且指向 `node.exe launcher.js`（`launcher.js` 启动自检会自动修复），`~/.orbis/connectivity.json` 中 `ok:true`；
 5. 若改过 App / Host 二维码协议，同步 `app/patches/orbis-workbuddy-autoconnect.patch` 与 GitHub 仓库。
