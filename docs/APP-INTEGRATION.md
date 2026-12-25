@@ -49,16 +49,19 @@ App 上游本来就具备完整骨架，缺少的只是**网关凭证 `shareCode
 
 序列化兼容：新增字段均有默认值 `null`，旧版 `hosts/pairings.json` 与 `pi_remote_credentials` 可直接读取，不会破坏已有配对。
 
-### 3.3 编译前提与验证边界
+### 3.3 编译与实测状态（2026-12-25 更新）
 
-- 本机已有 JDK 17；无 `ANDROID_HOME` / `ANDROID_SDK_ROOT`，需装 Android cmdline-tools + platform 35 + build-tools 后 `cd Orbis/android && ./gradlew assembleDebug` 产出 APK；
-- TypeScript 侧已实测编译通过；Kotlin 侧为静态源码补丁，**本阶段未做 APK 编译与真机扫码实测**（受 Android SDK 限制），复评条件：SDK 就绪后编译并一次扫码 → 重启 App 验证免配对直连。
+- 上游基线：`WGooold/Orbis` main `4382389`（`PROTOCOL_VERSION=19`、Android `versionCode=68 / versionName=0.1.67`）。
+- 补丁应用：`git apply` 可直接应用（补丁文件为 CRLF，若上游源码为 LF 需先转行尾）；`npx tsc -b` 0 错误，`gradle assembleDebug` 成功。
+- 产物：工作区根目录 `Orbis-WorkBuddy-debug.apk`（打了本补丁的 debug APK）。
+- **已完成一次配对后免重输自动直连实测**（见 `docs/TEST-RESULTS.md`）：本地纯 Relay + 强制 `X-Share-Code` 网关模拟下，二维码 `shareCode` 落盘、`POST /v1/pairings` 与 `WS /v1/device` 均自动带网关头且无 403；`am force-stop` 后重开 App 直接进主界面、不弹配对页。
+- 固定站云端已启用云服务数据库持久化与应用层加密对话快照缓存（`/v1/diag` 返回 `storeMode:"cloud"`、`dialogCache.encrypted:true`），仅新增 `/v1/dialog-cache` 与探针字段，配对/E2E 协议未变，向后兼容。
 
 ## 4. 协调顺序
 
 1. **固定云端站已上线**（2026-12-24 唯一一次迁移，此后不再更换）：`https://orbis-workbuddy-relay.app.workbuddy.host/v1/diag` 带 `X-Share-Code: B3PFOZ6IUG` 返回 200；
 2. 启动 `node tray/launcher.js`：托盘角标转绿、Host 日志出现 `relay connected`；
-3. 安装 Android SDK 后打包打了补丁的 App，用新二维码扫码**一次**；
+3. 安装 `Orbis-WorkBuddy-debug.apk`，用新二维码扫码**一次**；
 4. 验证：关闭 App 重开 → 直接进主界面、不弹配对页、状态角标绿色、能读历史会话并收发消息；再断网重连一次，确认无需重新配对。
 
 ## 5. 与 Web 控制台的关系

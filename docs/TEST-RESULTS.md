@@ -54,3 +54,20 @@ Host 日志：`Codex 会话已激活：01a29eb1-608e-7073-9688-7cdd572992af（cw
 - `agent.enablement.write` 可远程启用/禁用 agent（`codex`/`codexDesktop` 等），落盘 `~/.orbis/agent-enablement.json`。
 - `session.activate` 的 `target` 是 discriminated union：`{type:"resume", sessionId, agentKind?}` 或 `{type:"new", agentKind, cwd}`。
 - 云端 Relay 转发 `v2.frame` 必须补 `protocolVersion: 19`（strict schema），否则 Host 静默丢帧。
+
+## 原生 App 自动直连补丁实测（2026-12-25）
+
+- 基线：`WGooold/Orbis` main `4382389` + `app/patches/orbis-workbuddy-autoconnect.patch`（7 个文件，含 4 个 Kotlin + 3 个 TS）。
+- 环境：最新 `relay/server.js`（`e0052f9`，内存态降级）＋本地强制校验 `X-Share-Code` 的 HTTP/WS 网关模拟；Host 带 `ORBIS_SHARE_CODE` 启动；Android 模拟器 API 内用 `10.0.2.2` 访问宿主机网关。
+- 云站核对：`https://orbis-workbuddy-relay.app.workbuddy.host/v1/diag` 带固定 sharecode 返回 200，`protocolVersion:19`、`hosts:1`、`storeMode:"cloud"`、`dialogCache.encrypted:true`。
+
+| 检查项 | 结果 |
+| --- | --- |
+| `npx tsc -b` / `gradle assembleDebug` | ✅ 0 错误 / BUILD SUCCESSFUL，产物 `Orbis-WorkBuddy-debug.apk` |
+| Host `pair --print-payload` 二维码含 `shareCode` | ✅ 非空且等于配置的网关分享码 |
+| App 手动粘贴二维码 → Connect | ✅ `POST /v1/pairings -> 201`、`pair` 进程 rc=0 |
+| Host `relay connected` 并识别 1 台已配对设备 | ✅ 设备切到中继后自动切 LAN 直连 |
+| `WS /v1/device` 自动带 `X-Share-Code` | ✅ 网关日志 `sc=true`，无 403 |
+| `am force-stop` 后重开 App | ✅ 直接进主界面显示 `DESKTOP-37H5VLS \| LAN`，不弹配对页，`AUTOCONNECT_OK` |
+
+模拟器已停止、全局锁已释放；本地测试 Relay 与网关模拟进程已关闭，不影响固定站上的常驻 Host。
