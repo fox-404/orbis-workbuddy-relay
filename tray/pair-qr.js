@@ -125,7 +125,7 @@ async function main() {
   let exitCode = null;
   pair.on('exit', (code) => { exitCode = code; });
 
-  while (Date.now() - started < MAX_WAIT_MS && exitCode === null) {
+  while (Date.now() - started < MAX_WAIT_MS) {
     const now = deviceIds();
     const added = [...now].filter((id) => !before.has(id));
     if (added.length) {
@@ -133,6 +133,8 @@ async function main() {
       log(`PAIRED deviceId=${added.join(',')}`);
       break;
     }
+    // pair 进程可能在设备落盘的同时退出：先查一次 devices.json 再判断是否结束，避免误记 paired=false。
+    if (exitCode !== null) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
 
