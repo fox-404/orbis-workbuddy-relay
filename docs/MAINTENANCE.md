@@ -25,12 +25,19 @@
 | 自定义图标 | `tray/orbis.ico`（64×64，`node tray/make-icon.js` 可重建） |
 | 备用无窗口启动脚本 | `tray/start-hidden.vbs`（仅作备用；快捷方式已不再经过 wscript） |
 | 快捷方式生成 | `tray/make-shortcut.js`（`node tray/make-shortcut.js` 可重建，启动时 `ensureShortcuts()` 自动校验并修复） |
+| 一次性配对二维码 | `tray/pair-qr.js`（`node tray/pair-qr.js` 生成 5 分钟有效二维码 PNG + JSON，见 §2.2） |
 | 桌面快捷方式 | `C:\Users\fox\Desktop\Orbis Host.lnk` |
 | 开始菜单快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Orbis Host.lnk` |
 | 开机自启快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Orbis Host.lnk` |
 | 登录自启注册表项 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\OrbisHostDaemon`（直接启动 `node.exe launcher.js`，`launcher.js` 会调用 `hideConsole()` 隐藏控制台窗口） |
 
 托盘图标右下角角标：绿=已连接、黄=重连中、红=离线；有活跃会话时显示数字。双击或右键展开状态面板（Host ID、分享码、云端 Relay、活跃会话、日志尾部、复制配对码、隐藏到托盘、退出后台）。
+
+### 2.2 固定站一次性配对（2026-12-26 17:24）
+
+`orbis pair` 拒绝在已有常驻 Host 的状态目录开窗（同 `hostId` 会在 Relay 上互踢）。`node tray/pair-qr.js` 负责完整协调：写 `~/.orbis/pairing.window` 暂停 launcher 自动拉起 Host → 停常驻 Host → 以 `ORBIS_SHARE_CODE=B3PFOZ6IUG` 运行 `orbis pair --print-payload` → 输出 `~/.orbis/pairing-qr.png` 与 `~/.orbis/pending-pairing.json` → 检测到 `~/.orbis/devices.json` 新增设备或窗口过期后清标记，launcher 立即以 `--codex` 自动恢复 Host 并读取新设备 `pskRoot`。
+
+配套把 `Orbis/packages/e2e/src/pairing.ts` 与 `dist/pairing.js` 的 `PAIRING_WINDOW_SECONDS` 从 120 调到 300，与云端 Relay 配对码 TTL 一致，便于跨设备扫码联调。日志 `~/.orbis/pair-qr.log`；二维码过期后可重复执行该命令重新生成，固定站域名与分享码始终不变。
 
 ### 2.1 托盘图标注册修复（2026-12-24 23:29，重要）
 

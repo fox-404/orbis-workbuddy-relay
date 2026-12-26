@@ -20,6 +20,8 @@ const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
 const LOOPBACK_FILE = path.join(HOME_ORBIS, 'loopback.json');
 const CONNECTIVITY_FILE = path.join(HOME_ORBIS, 'connectivity.json');
 const CONNECTIVITY_LOG = path.join(HOME_ORBIS, 'connectivity.log');
+// 配对窗口期间暂停拉起常驻 Host，避免同 hostId 的两个 runtime 在 Relay 上互踢。
+const PAIRING_FLAG = path.join(HOME_ORBIS, 'pairing.window');
 const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
 // Codex Desktop 升级会更换 bin/<hash>/ 目录，硬编码版本路径会失效；启动时动态选最新的 codex.exe。
 function detectCodexEntry() {
@@ -214,6 +216,10 @@ class Launcher {
 
   async spawnHost() {
     if (this.stopping) return;
+    if (fs.existsSync(PAIRING_FLAG)) {
+      this.tray.setState('reconnecting', '', 'Orbis 配对窗口开启中，稍后自动恢复 Host');
+      return;
+    }
     await clearStaleLoopback();
     if (this.stopping) return;
     if (!fs.existsSync(HOST_SCRIPT)) {
@@ -303,10 +309,11 @@ class Launcher {
     if (!this.guardPid || !isPidAlive(this.guardPid)) this.spawnGuard();
     const s = readStatus();
     const alive = !!this.child;
-    const state = alive ? s.state : 'offline';
+    const pairing = fs.existsSync(PAIRING_FLAG);
+    const state = alive ? s.state : pairing ? 'reconnecting' : 'offline';
     const tip = alive
       ? `Orbis Host · ${s.stateText}${s.activeSessions ? ` · ${s.activeSessions} 个活跃会话` : ''}`
-      : 'Orbis Host 未运行';
+      : pairing ? 'Orbis 配对窗口开启中' : 'Orbis Host 未运行';
     this.tray.setState(state, s.badge, tip);
     this.tray.setStatus([
       `状态：${s.stateText}${alive ? '' : '（进程未运行）'}　活跃会话：${s.activeSessions}　${this.connectivity?.summary || '自检中…'}`,
