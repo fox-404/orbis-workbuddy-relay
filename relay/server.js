@@ -54,7 +54,9 @@ const devicesByCredential = new Map(); // credHash -> { deviceId, hostId, name }
 const runtimes = new Map();       // hostId -> WebSocket
 const deviceSockets = new Set();  // WebSocket
 
-// 启动时从持久层恢复配对码与设备
+// 启动时先清理过期配对码，再从持久层恢复配对码与设备
+// 避免云库过期行残留导致 /v1/diag 的 pairingCodes 与持久层行数不一致
+await store.pruneExpiredPairingCodes();
 for (const row of await store.loadPairingCodes()) {
   pairingCodes.set(row.code_hash, { hostId: row.host_id, expiresAt: row.expires_at });
 }
@@ -159,10 +161,13 @@ const server = createServer(async (req, res) => {
       if (!hostId && !(ADMIN_TOKEN && bearer && safeEqual(bearer, ADMIN_TOKEN))) {
         return json(res, 401, { error: 'unauthorized' });
       }
-      for (const [k, v] of pairingCodes) if (v.expiresAt <= Date.now()) pairingCodes.delete(k);
+      const now = Date.now();
+      for (const [k, v] of pairingCodes) if (v.expiresAt <= now) pairingCodes.delete(k);
+      // 与内存 Map 同步清理云库中的过期配对码，保持 /v1/diag 与持久层一致
+      await store.pruneExpiredPairingCodes(now);
       if (pairingCodes.size >= 10_000) return json(res, 429, { error: 'too_many_requests' });
       const code = randomBytes(6).toString('base64url').toUpperCase();
-      const row = { code_hash: hex(code), host_id: hostId ?? '', expires_at: Date.now() + PAIRING_TTL_MS };
+      const row = { code_hash: hex(code), host_id: hostId ?? '', expires_at: now + PAIRING_TTL_MS };
       pairingCodes.set(row.code_hash, { hostId: row.host_id, expiresAt: row.expires_at });
       await store.savePairingCode(row);
       return json(res, 201, { code, expiresInMs: PAIRING_TTL_MS });

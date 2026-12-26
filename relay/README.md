@@ -58,6 +58,8 @@ create table orbis_dialog_cache (
 
 三表需开启 RLS 并授予 service 读写（按 WorkBuddy 云服务的 management 流程创建）。若未配置云数据库环境变量，服务自动降级为内存态：重启后需重新扫码配对。
 
+**过期配对码清理**：Relay 启动时以及每次 `POST /v1/pairing-codes` 时，都会调用 `cloud.js` 的 `pruneExpiredPairingCodes(now)`，把 `expires_at <= now` 的行从内存 Map 与云数据库 `orbis_pairing_codes` 同步删除（内存态下同步过滤 `memory.pairingCodes`），保证 `/v1/diag` 的 `pairingCodes` 计数与持久层行数一致，不再残留过期行（对应 Issue #1 遗留建议 1）。
+
 ## 端到端加密与对话快照缓存
 
 本 Relay 只按 `v2.frame` 的 `envelope.hdr.to` 路由，**不解密 `ct`**。Host 与手机端之间的 E2E 由上游 `@orbis/e2e` 负责，协议版本必须与 Host 一致。

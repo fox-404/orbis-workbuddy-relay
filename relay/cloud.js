@@ -63,6 +63,21 @@ export async function createStateStore() {
       if (!cloud) { memory.pairingCodes = memory.pairingCodes.filter(r => r.code_hash !== hash); return; }
       await cloud.database.from(TABLES.pairing).delete().eq('code_hash', hash);
     },
+    // 同步清理过期配对码：内存 Map 与云库共用同一 expires_at 判据，
+    // 保证 /v1/diag 的 pairingCodes 计数与持久层行数一致（Issue #1 遗留建议 1）。
+    async pruneExpiredPairingCodes(now = Date.now()) {
+      if (!cloud) {
+        const before = memory.pairingCodes.length;
+        memory.pairingCodes = memory.pairingCodes.filter(r => r.expires_at > now);
+        return before - memory.pairingCodes.length;
+      }
+      const { data } = await cloud.database.from(TABLES.pairing).select('code_hash,expires_at');
+      const expired = (data ?? []).filter(r => r.expires_at <= now).map(r => r.code_hash);
+      for (const hash of expired) {
+        await cloud.database.from(TABLES.pairing).delete().eq('code_hash', hash);
+      }
+      return expired.length;
+    },
 
     async loadDevices() {
       if (!cloud) return memory.devices;

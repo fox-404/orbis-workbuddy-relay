@@ -71,3 +71,15 @@ Host 日志：`Codex 会话已激活：01a29eb1-608e-7073-9688-7cdd572992af（cw
 | `am force-stop` 后重开 App | ✅ 直接进主界面显示 `DESKTOP-37H5VLS \| LAN`，不弹配对页，`AUTOCONNECT_OK` |
 
 模拟器已停止、全局锁已释放；本地测试 Relay 与网关模拟进程已关闭，不影响固定站上的常驻 Host。
+
+## Issue #1 遗留建议 1：过期配对码清理验证（2026-12-26）
+
+对应 `fox-404/orbis-workbuddy-relay#1` §二.5 / §四.1：`relay/cloud.js` 新增 `pruneExpiredPairingCodes(now)`，`relay/server.js` 在启动恢复前与 `POST /v1/pairing-codes` 时调用。本地隔离验证（未触碰线上固定站与真实云数据库）：
+
+| 检查项 | 结果 |
+| --- | --- |
+| 内存态端到端：发码 → 过期 → 再发码触发清理 → 换凭据 | ✅ `c1=201`、发码后 `pairingCodes=1`、过期后未触发清理仍为 1、再发码触发清理后 `pairingCodes=1`（仅新码）、过期码换凭据 401、新码 201、用后归 0 |
+| 云态分支 mock SDK：2 条过期 + 1 条有效 | ✅ `pruneExpiredPairingCodes` 返回 2，云库仅剩 1 条有效，重复调用返回 0 |
+| 云库删除复用既有 `.delete().eq('code_hash', hash)` | ✅ 不依赖未验证的批量比较操作符 |
+
+Issue #1 其余两项遗留建议按设计边界未在本轮推进：手机端消费 `/v1/dialog-cache` 需 Android SDK 编译与真机验证（见 `docs/MAINTENANCE.md` §3），远程桌面需在带 `orbis-desktop-helper` 的真实桌面环境补测。
