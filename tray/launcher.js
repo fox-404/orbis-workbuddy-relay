@@ -216,41 +216,54 @@ class Launcher {
   }
 
   async spawnHost() {
-    if (this.stopping) return;
+    // clearStaleLoopback() 是异步的：必须防重入，否则 start() 与 checkConnectivity() 兜底
+    // 会并发拉起两个 Host，一个占住单实例锁，另一个反复报「此状态目录已有正在运行的 Host」。
+    if (this.stopping || this.spawning || this.child) return;
     if (fs.existsSync(PAIRING_FLAG)) {
       this.tray.setState('reconnecting', '', 'Orbis 配对窗口开启中，稍后自动恢复 Host');
       return;
     }
-    await clearStaleLoopback();
-    if (this.stopping) return;
-    if (!fs.existsSync(HOST_SCRIPT)) {
-      this.tray.setStatus([`状态：找不到 Host 入口`, `路径：${HOST_SCRIPT}`, `分享码：${SHARE_CODE}`]);
-      this.tray.setState('offline', '', 'Host 入口不存在');
-      return;
+    this.spawning = true;
+    try {
+      await clearStaleLoopback();
+      if (this.stopping || this.child || fs.existsSync(PAIRING_FLAG)) return;
+      if (!fs.existsSync(HOST_SCRIPT)) {
+        this.tray.setStatus([`状态：找不到 Host 入口`, `路径：${HOST_SCRIPT}`, `分享码：${SHARE_CODE}`]);
+        this.tray.setState('offline', '', 'Host 入口不存在');
+        return;
+      }
+      const env = {
+        ...process.env,
+        ORBIS_CODEX_ENTRY: process.env.ORBIS_CODEX_ENTRY || CODEX_ENTRY,
+        ORBIS_SHARE_CODE: SHARE_CODE,
+        ORBIS_DISABLE_UPDATE_CHECK: '1',
+      };
+      const out = fs.openSync(HOST_LOG, 'a');
+      // Windows 上 hostCliProfile().headless=false，必须显式 --codex 才会预启动并注册
+      // Codex 终端后端；否则手机发 runtime.command 会收到 runtime_offline。
+      this.child = spawn(process.execPath, [HOST_SCRIPT, 'host', '--codex'], {
+        cwd: ORBIS_ROOT, env, stdio: ['ignore', out, out], windowsHide: true,
+      });
+      fs.closeSync(out);
+      this.restartDelay = 2000;
+      this.tray.setState('reconnecting', '', 'Orbis Host 启动中');
+      this.child.on('exit', (code, sig) => {
+        this.child = null;
+        if (this.stopping) return;
+        const delay = this.restartDelay;
+        this.restartDelay = Math.min(this.restartDelay * 2, 30000);
+        this.pendingRestart = true;
+        fs.appendFileSync(HOST_LOG, `[tray] Host 退出 (code=${code}, sig=${sig})，${delay / 1000}s 后重启\n`);
+        this.tray.setState('reconnecting', '', `Host 退出，${delay / 1000}s 后重启`);
+        setTimeout(() => {
+          if (this.stopping) return;
+          this.pendingRestart = false;
+          this.spawnHost();
+        }, delay);
+      });
+    } finally {
+      this.spawning = false;
     }
-    const env = {
-      ...process.env,
-      ORBIS_CODEX_ENTRY: process.env.ORBIS_CODEX_ENTRY || CODEX_ENTRY,
-      ORBIS_SHARE_CODE: SHARE_CODE,
-      ORBIS_DISABLE_UPDATE_CHECK: '1',
-    };
-    const out = fs.openSync(HOST_LOG, 'a');
-    // Windows 上 hostCliProfile().headless=false，必须显式 --codex 才会预启动并注册
-    // Codex 终端后端；否则手机发 runtime.command 会收到 runtime_offline。
-    this.child = spawn(process.execPath, [HOST_SCRIPT, 'host', '--codex'], {
-      cwd: ORBIS_ROOT, env, stdio: ['ignore', out, out], windowsHide: true,
-    });
-    fs.closeSync(out);
-    this.tray.setState('reconnecting', '', 'Orbis Host 启动中');
-    this.child.on('exit', (code, sig) => {
-      this.child = null;
-      if (this.stopping) return;
-      const delay = this.restartDelay;
-      this.restartDelay = Math.min(this.restartDelay * 2, 30000);
-      fs.appendFileSync(HOST_LOG, `[tray] Host 退出 (code=${code}, sig=${sig})，${delay / 1000}s 后重启\n`);
-      this.tray.setState('reconnecting', '', `Host 退出，${delay / 1000}s 后重启`);
-      setTimeout(() => this.spawnHost(), delay);
-    });
   }
 
   /**
@@ -266,7 +279,9 @@ class Launcher {
     }
     this.pairingActive = true;
     this.linkStartedAt = Date.now();
+    this.tray.setPairingLink('', '');
     this.tray.setState('reconnecting', '', '正在生成本地端配对链接…');
+    this.tray.show();
     // 暂停常驻 Host，避免同 hostId 与 orbis pair 在 Relay 上互踢。
     if (this.child) {
       try {
@@ -290,6 +305,7 @@ class Launcher {
     child.on('exit', () => {
       this.pairingLinkChild = null;
       this.pairingActive = false;
+      this.tray.setPairingLink('', '');
       try { fs.unlinkSync(PAIRING_FLAG); } catch {}
       this.tray.setState('reconnecting', '', '配对窗口结束，正在恢复常驻 Host');
       this.spawnHost();
@@ -319,7 +335,7 @@ class Launcher {
   /** 每次启动（并每 30s）做全链路连通自检；快捷方式失效时自动重建。 */
   async checkConnectivity() {
     // 兜底拉起：配对窗口结束后或 Host 意外退出未被 on('exit') 捕获时，自检自动恢复常驻。
-    if (!this.child && !this.pairingLinkChild && !fs.existsSync(PAIRING_FLAG)) this.spawnHost();
+    if (!this.child && !this.spawning && !this.pendingRestart && !this.pairingLinkChild && !fs.existsSync(PAIRING_FLAG)) this.spawnHost();
     const repaired = ensureShortcuts();
     const hostAlive = !!this.child;
     const codexOk = Boolean(CODEX_ENTRY) && fs.existsSync(CODEX_ENTRY);
@@ -359,6 +375,16 @@ class Launcher {
     let linkReady = false;
     if (this.pairingLinkChild && this.linkStartedAt) {
       try { linkReady = fs.statSync(PAIRING_LINK_FILE).mtimeMs > this.linkStartedAt; } catch {}
+    }
+    // 链接生成后主动弹出状态面板展示完整 orbis://pair 链接，并同步可粘贴的 v2 JSON。
+    if (linkReady && this.pairingShownAt !== this.linkStartedAt) {
+      try {
+        const link = fs.readFileSync(PAIRING_LINK_FILE, 'utf8').trim();
+        const json = fs.readFileSync(path.join(HOME_ORBIS, 'pending-pairing.json'), 'utf8').trim();
+        this.tray.setPairingLink(link, json);
+        this.tray.show();
+        this.pairingShownAt = this.linkStartedAt;
+      } catch {}
     }
     const state = alive ? s.state : pairing ? 'reconnecting' : 'offline';
     const tip = alive

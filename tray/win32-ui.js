@@ -130,7 +130,8 @@ const WM_RBUTTONUP = 0x0205, WM_LBUTTONUP = 0x0202, WM_LBUTTONDBLCLK = 0x0203;
 
 const ID_STATUS = 2001, ID_HOSTID = 2002, ID_PAIRCODE = 2003, ID_LOG = 2004;
 const ID_COPY = 2005, ID_HIDE = 2006, ID_QUIT = 2007;
-const MENU_SHOW = 1001, MENU_COPY = 1002, MENU_QUIT = 1003;
+const ID_PAIRLINK = 2008, ID_COPYLINK = 2009, ID_COPYJSON = 2010;
+const MENU_SHOW = 1001, MENU_COPY = 1002, MENU_QUIT = 1003, MENU_COPYLINK = 1004;
 
 // 3x5 点阵数字，用于角标计数
 const DIGITS = {
@@ -229,6 +230,8 @@ class Win32Tray {
     this.tip = 'Orbis Host 启动中';
     this.statusLines = ['状态：启动中', 'Host ID：—', '配对码：—'];
     this.logText = '';
+    this.pairingLink = '';
+    this.pairingJson = '';
     this.onShow = opts.onShow || (() => {});
     this.onQuit = opts.onQuit || (() => {});
     this.onCopy = opts.onCopy || null;
@@ -252,8 +255,8 @@ class Win32Tray {
     };
     if (!api.RegisterClassExW(cls)) throw new Error('RegisterClassExW 失败');
     this.hwnd = num(api.CreateWindowExW(0, this.className, this.title, WS_OVERLAPPEDWINDOW,
-      Math.max(0, api.GetSystemMetrics(0) - 436), Math.max(0, api.GetSystemMetrics(1) - 360),
-      420, 320, 0, 0, this.hInstance, 0));
+      Math.max(0, api.GetSystemMetrics(0) - 436), Math.max(0, api.GetSystemMetrics(1) - 500),
+      420, 460, 0, 0, this.hInstance, 0));
     if (!this.hwnd) throw new Error('CreateWindowExW 失败');
     this.#buildControls();
     // 先清掉 Explorer 可能残留的旧图标条目（上一次被强杀没走 NIM_DELETE），再注册新 hwnd。
@@ -272,9 +275,14 @@ class Win32Tray {
     mk('Static', this.statusLines[1], ID_HOSTID, 14, 62, 380, 20, SS_SIMPLE);
     mk('Static', this.statusLines[2], ID_PAIRCODE, 14, 84, 380, 20, SS_SIMPLE);
     mk('Edit', '', ID_LOG, 14, 112, 390, 140, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, WS_BORDER);
-    mk('Button', '生成配对链接', ID_COPY, 14, 262, 110, 28, BS_PUSHBUTTON);
-    mk('Button', '隐藏到托盘', ID_HIDE, 134, 262, 110, 28, BS_PUSHBUTTON);
-    mk('Button', '退出后台', ID_QUIT, 254, 262, 110, 28, BS_PUSHBUTTON);
+    mk('Static', '配对链接（5 分钟有效，链接与配对内容同源本地端）：', 0, 14, 258, 390, 20, SS_SIMPLE);
+    mk('Edit', this.pairingLink, ID_PAIRLINK, 14, 280, 390, 78,
+      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, WS_BORDER);
+    mk('Button', '生成配对链接', ID_COPY, 14, 366, 120, 28, BS_PUSHBUTTON);
+    mk('Button', '复制配对链接', ID_COPYLINK, 144, 366, 120, 28, BS_PUSHBUTTON);
+    mk('Button', '复制配对内容', ID_COPYJSON, 274, 366, 120, 28, BS_PUSHBUTTON);
+    mk('Button', '隐藏到托盘', ID_HIDE, 14, 402, 120, 28, BS_PUSHBUTTON);
+    mk('Button', '退出后台', ID_QUIT, 144, 402, 120, 28, BS_PUSHBUTTON);
   }
 
   #wndProc(hwnd, msg, wParam, lParam) {
@@ -288,6 +296,7 @@ class Win32Tray {
         const menu = num(api.CreatePopupMenu());
         api.AppendMenuW(menu, MF_STRING, MENU_SHOW, '显示状态面板');
         api.AppendMenuW(menu, MF_STRING, MENU_COPY, '生成配对链接');
+        api.AppendMenuW(menu, MF_STRING, MENU_COPYLINK, '复制配对链接');
         api.AppendMenuW(menu, MF_SEPARATOR, 0, null);
         api.AppendMenuW(menu, MF_STRING, MENU_QUIT, '退出后台');
         api.SetForegroundWindow(hwnd);
@@ -296,6 +305,7 @@ class Win32Tray {
         api.PostMessageW(hwnd, WM_NULL, 0, 0);
         if (cmd === MENU_SHOW) this.show();
         else if (cmd === MENU_COPY) this.copyPairCode();
+        else if (cmd === MENU_COPYLINK) this.copyPairingLink();
         else if (cmd === MENU_QUIT) this.onQuit();
       }
       return 0;
@@ -303,6 +313,8 @@ class Win32Tray {
     if (msg === WM_COMMAND) {
       const id = Number(wParam) & 0xffff;
       if (id === ID_COPY) this.copyPairCode();
+      else if (id === ID_COPYLINK) this.copyPairingLink();
+      else if (id === ID_COPYJSON) this.copyPairingJson();
       else if (id === ID_HIDE) this.hide();
       else if (id === ID_QUIT) this.onQuit();
       return 0;
@@ -368,6 +380,21 @@ class Win32Tray {
   copyPairCode() {
     const code = this.getPairCode();
     if (code) setClipboard(code);
+  }
+
+  /** 展示本地端生成的配对链接（与配对内容 JSON 同源），供用户直接复制/点开。 */
+  setPairingLink(link, json) {
+    this.pairingLink = link || '';
+    this.pairingJson = json || '';
+    if (this.hwnd) api.SetDlgItemTextW(this.hwnd, ID_PAIRLINK, this.pairingLink);
+  }
+
+  copyPairingLink() {
+    if (this.pairingLink) setClipboard(this.pairingLink);
+  }
+
+  copyPairingJson() {
+    if (this.pairingJson) setClipboard(this.pairingJson);
   }
 
   setLog(text) {
