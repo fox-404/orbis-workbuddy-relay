@@ -20,7 +20,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createStateStore } from './cloud.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
-const PAIRING_TTL_MS = Number(process.env.ORBIS_PAIRING_TTL_MS ?? 300_000);
+const PAIRING_TTL_MS = Number(process.env.ORBIS_PAIRING_TTL_MS ?? 1_800_000);
 const RUNTIME_CREDENTIAL = process.env.ORBIS_RUNTIME_CREDENTIAL ?? 'orbis-wb-relay-credential';
 const ADMIN_TOKEN = process.env.ORBIS_ADMIN_TOKEN ?? '';
 const DIALOG_CACHE_TTL_MS = Number(process.env.ORBIS_DIALOG_CACHE_TTL_MS ?? 7 * 24 * 3600 * 1000);

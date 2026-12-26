@@ -9,7 +9,7 @@
 | `PORT` | 否 | 监听端口，默认 3000（WorkBuddy 部署自动注入） |
 | `ORBIS_RUNTIME_CREDENTIAL` | 是 | Host 认证凭据，与 Host `config.json` 的 `runtimeCredential` 一致 |
 | `ORBIS_ADMIN_TOKEN` | 否 | 管理员配对凭据 |
-| `ORBIS_PAIRING_TTL_MS` | 否 | 配对码有效期，默认 300000（5 分钟） |
+| `ORBIS_PAIRING_TTL_MS` | 否 | 配对码有效期，默认 1800000（30 分钟） |
 | `WB_CLOUD_ENDPOINT` | 否 | WorkBuddy 云数据库 endpoint（激活云服务后从 publicConfig 获得） |
 | `WB_CLOUD_PUBLISHABLE_KEY` | 否 | WorkBuddy 云数据库 publishableKey |
 | `ORBIS_SHARE_CODE` | 否 | 仅本地调试用；部署到 WorkBuddy 时由反代层处理，服务本身不需要 |

@@ -25,7 +25,7 @@
 | 自定义图标 | `tray/orbis.ico`（64×64，`node tray/make-icon.js` 可重建） |
 | 备用无窗口启动脚本 | `tray/start-hidden.vbs`（仅作备用；快捷方式已不再经过 wscript） |
 | 快捷方式生成 | `tray/make-shortcut.js`（`node tray/make-shortcut.js` 可重建，启动时 `ensureShortcuts()` 自动校验并修复） |
-| 配对链接/二维码生成器 | `tray/pair-qr.js`（托盘「生成配对链接」按钮调用；生成 5 分钟有效 `orbis://pair?payload=` 链接、JSON 与二维码 PNG，见 §2.2） |
+| 配对链接/二维码生成器 | `tray/pair-qr.js`（托盘「生成配对链接」按钮调用；生成 30 分钟有效 `orbis://pair?payload=` 链接、JSON 与二维码 PNG，见 §2.2） |
 | 桌面快捷方式 | `C:\Users\fox\Desktop\Orbis Host.lnk` |
 | 开始菜单快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Orbis Host.lnk` |
 | 开机自启快捷方式 | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Orbis Host.lnk` |
@@ -39,7 +39,7 @@
 
 `orbis pair` 拒绝在已有常驻 Host 的状态目录开窗（同 `hostId` 会在 Relay 上互踢）。托盘「生成配对链接」按钮（`launcher.js:startPairingLink()`）或直接 `node tray/pair-qr.js` 负责完整协调：写 `~/.orbis/pairing.window` 暂停 launcher 自动拉起 Host → 停常驻 Host 并等 `loopback.json` 锁释放 → 以 `ORBIS_SHARE_CODE=B3PFOZ6IUG` 运行本地端 `orbis pair --print-payload` → 输出 `~/.orbis/pairing-link.txt`、`~/.orbis/pending-pairing.json`、`~/.orbis/pairing-qr.png`，并把 v2 JSON 复制到剪贴板 → 检测到 `~/.orbis/devices.json` 新增设备或窗口过期后清标记，launcher 立即以 `--codex` 自动恢复 Host 并读取新设备 `pskRoot`。`checkConnectivity()` 每 30s 兜底检查无配对窗口且无 Host 时自动拉起，避免窗口结束后常驻不恢复；`spawnHost()` 以 `spawning` / `pendingRestart` 防重入，避免 `clearStaleLoopback()` 异步期间并发拉起两个 Host 抢单实例锁。
 
-配套把 `Orbis/packages/e2e/src/pairing.ts` 与 `dist/pairing.js` 的 `PAIRING_WINDOW_SECONDS` 从 120 调到 300，与云端 Relay 配对码 TTL 一致。链接/二维码/JSON 三种形式承载的是同一份本地端 v2 载荷，链接不经过云端；日志 `~/.orbis/pair-qr.log`。过期后点托盘按钮重新生成，固定站域名与分享码始终不变。
+配套把 `Orbis/packages/e2e/src/pairing.ts` 与 `dist/pairing.js` 的 `PAIRING_WINDOW_SECONDS` 调到 1800（30 分钟），云端 `orbis-cloud-relay/server.js` 与 `relay/server.js` 的 `PAIRING_TTL_MS` 同步为 `1_800_000`，`tray/pair-qr.js` 的 `MAX_WAIT_MS` 同步为 `1_810_000`，三处一致。2026-12-26 17:46 由 300s 延长到 1800s，并对固定站原站覆盖更新（`/v1/pairing-codes` 实测 `expiresInMs=1800000`）；链接/二维码/JSON 三种形式承载的是同一份本地端 v2 载荷，链接不经过云端；日志 `~/.orbis/pair-qr.log`。过期后点托盘按钮重新生成，固定站域名与分享码始终不变。
 
 ### 2.1 托盘图标注册修复（2026-12-24 23:29，重要）
 

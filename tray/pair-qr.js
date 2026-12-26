@@ -26,7 +26,7 @@ const ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
 const HOST_SCRIPT = path.join(ORBIS_ROOT, 'packages', 'host', 'dist', 'cli.js');
 const CONFIG = JSON.parse(fs.readFileSync(path.join(HOME_ORBIS, 'config.json'), 'utf8'));
 const SHARE_CODE = CONFIG.shareCode || 'B3PFOZ6IUG';
-const MAX_WAIT_MS = 310_000; // 与 300s 配对窗口一致，超时后自动恢复常驻 Host
+const MAX_WAIT_MS = 1_810_000; // 与 1800s（30 分钟）配对窗口一致，超时后自动恢复常驻 Host
 
 function log(message) {
   const line = `[${new Date().toISOString()}] ${message}\n`;
