@@ -41,6 +41,14 @@
 
 配套把 `Orbis/packages/e2e/src/pairing.ts` 与 `dist/pairing.js` 的 `PAIRING_WINDOW_SECONDS` 调到 1800（30 分钟），云端 `orbis-cloud-relay/server.js` 与 `relay/server.js` 的 `PAIRING_TTL_MS` 同步为 `1_800_000`，`tray/pair-qr.js` 的 `MAX_WAIT_MS` 同步为 `1_810_000`，三处一致。2026-12-26 17:46 由 300s 延长到 1800s，并对固定站原站覆盖更新（`/v1/pairing-codes` 实测 `expiresInMs=1800000`）；链接/二维码/JSON 三种形式承载的是同一份本地端 v2 载荷，链接不经过云端；日志 `~/.orbis/pair-qr.log`。过期后点托盘按钮重新生成，固定站域名与分享码始终不变。
 
+### 2.3 Codex Desktop 包装器接入修复（2026-12-26 18:15，重要）
+
+App 已配对并 P2P 自动直连，但首页显示「暂无在线会话」的根因不是链路，而是**本机 Orbis 缺少 `codex-launcher.exe` 包装器**：Host 日志报「未找到 Orbis 包装器」，无法接入用户一直开着的 Codex Desktop（`ChatGPT.exe`），只能自启一个独立 `codex app-server`（`thread/list` 有 17 条历史会话，但没有活跃 thread，故不广播 `runtime.online`）。
+
+修复：从上游 `WGooold/Orbis` 官方发布 `v0.1.36` 的 `OrbisHost-0.1.36-windows-x64.zip` 提取 `OrbisHost/runtime/bin/codex-launcher.exe` 放到 `Orbis/bin/codex-launcher.exe`（与本地 `dist/codex-desktop-wrapper.js`、`codex-desktop-invocation.js` 逐字节一致）；完全退出原生 Codex Desktop 后调用 `launchCodexDesktop(resolveCodexWrapper(), codexDesktopEndpointPath(~/.orbis))` 重新打开，自动 stage 到 `C:\Users\fox\AppData\Local\Orbis\wrapper\bin\codex-launcher.exe` 并登记用户环境变量 `CODEX_CLI_PATH`。
+
+验收：`~/.orbis/codex-desktop-endpoint.json` 生成，`host.log` 出现 `Codex Desktop 已就绪：已接入 Codex Desktop app-server（Orbis 包装器）` 与 `Codex 桌面会话已接入：thread=...`，`codex-desktop-recovery.json` 清除。**维护要求**：不要删除 `Orbis/bin/codex-launcher.exe`、`C:\Users\fox\AppData\Local\Orbis\wrapper\` 或改写用户环境变量 `CODEX_CLI_PATH`；原生方式重开 Codex Desktop 会再次导致 App 首页无在线会话，此时完全退出 Codex 并经 Orbis 包装器重新打开即可恢复，无需重新配对。
+
 ### 2.1 托盘图标注册修复（2026-12-24 23:29，重要）
 
 `Shell_NotifyIconW` 的 `NOTIFYICONDATAW` 在 Windows x64 完整尺寸为 **984 字节**（`hBalloonIcon` 位于偏移 976，8 字节对齐）。koffi 默认按 4 字节对齐打包成 **976 字节**，导致 `NIM_ADD` 返回 `E_FAIL (0x80004005)`、托盘图标完全不显示，角标与右键菜单随之不可用。
