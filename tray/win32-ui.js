@@ -272,7 +272,7 @@ class Win32Tray {
     mk('Static', this.statusLines[1], ID_HOSTID, 14, 62, 380, 20, SS_SIMPLE);
     mk('Static', this.statusLines[2], ID_PAIRCODE, 14, 84, 380, 20, SS_SIMPLE);
     mk('Edit', '', ID_LOG, 14, 112, 390, 140, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, WS_BORDER);
-    mk('Button', '复制配对码', ID_COPY, 14, 262, 110, 28, BS_PUSHBUTTON);
+    mk('Button', '生成配对链接', ID_COPY, 14, 262, 110, 28, BS_PUSHBUTTON);
     mk('Button', '隐藏到托盘', ID_HIDE, 134, 262, 110, 28, BS_PUSHBUTTON);
     mk('Button', '退出后台', ID_QUIT, 254, 262, 110, 28, BS_PUSHBUTTON);
   }
@@ -287,7 +287,7 @@ class Win32Tray {
         api.GetCursorPos(pt);
         const menu = num(api.CreatePopupMenu());
         api.AppendMenuW(menu, MF_STRING, MENU_SHOW, '显示状态面板');
-        api.AppendMenuW(menu, MF_STRING, MENU_COPY, '复制配对码');
+        api.AppendMenuW(menu, MF_STRING, MENU_COPY, '生成配对链接');
         api.AppendMenuW(menu, MF_SEPARATOR, 0, null);
         api.AppendMenuW(menu, MF_STRING, MENU_QUIT, '退出后台');
         api.SetForegroundWindow(hwnd);

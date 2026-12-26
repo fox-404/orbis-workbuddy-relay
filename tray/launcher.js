@@ -20,6 +20,7 @@ const LOCK_FILE = path.join(HOME_ORBIS, 'tray.lock');
 const LOOPBACK_FILE = path.join(HOME_ORBIS, 'loopback.json');
 const CONNECTIVITY_FILE = path.join(HOME_ORBIS, 'connectivity.json');
 const CONNECTIVITY_LOG = path.join(HOME_ORBIS, 'connectivity.log');
+const PAIRING_LINK_FILE = path.join(HOME_ORBIS, 'pairing-link.txt');
 // 配对窗口期间暂停拉起常驻 Host，避免同 hostId 的两个 runtime 在 Relay 上互踢。
 const PAIRING_FLAG = path.join(HOME_ORBIS, 'pairing.window');
 const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
@@ -175,7 +176,7 @@ class Launcher {
     this.tray = new Win32Tray({
       title: 'Orbis Host · WorkBuddy 中继',
       onQuit: () => this.shutdown(),
-      onCopy: () => this.tray.copyPairCode(),
+      onCopy: () => this.startPairingLink(),
     });
   }
 
@@ -252,6 +253,49 @@ class Launcher {
     });
   }
 
+  /**
+   * 本地端托盘配对入口：调起本地端 `orbis pair` 生成一次性配对链接/JSON/二维码。
+   * 配对协议与 E2E 密钥由 Orbis Host 提供；这里只做常驻窗口协调与输出形式。
+   * v2 载荷会复制到剪贴板（App「手动输入」可直接粘贴），同时写入
+   * `~/.orbis/pairing-link.txt`（orbis://pair?payload=...）供深链版 App 一键唤起。
+   */
+  startPairingLink() {
+    if (this.pairingLinkChild || this.pairingActive) {
+      this.tray.setState('reconnecting', '', '配对窗口已开启，请查看剪贴板或 pairing-link.txt');
+      return;
+    }
+    this.pairingActive = true;
+    this.linkStartedAt = Date.now();
+    this.tray.setState('reconnecting', '', '正在生成本地端配对链接…');
+    // 暂停常驻 Host，避免同 hostId 与 orbis pair 在 Relay 上互踢。
+    if (this.child) {
+      try {
+        execFileSync('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 });
+      } catch {}
+      this.child = null;
+    }
+    // 等旧 Host 释放 loopback.json 单实例锁，否则 orbis pair 会报「此状态目录已有正在运行的 Host」。
+    const waitUntil = Date.now() + 2000;
+    while (Date.now() < waitUntil) {
+      try {
+        const lb = JSON.parse(fs.readFileSync(LOOPBACK_FILE, 'utf8'));
+        if (!lb.pid || !isPidAlive(lb.pid)) break;
+      } catch { break; }
+      require('child_process').spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},120)'], { stdio: 'ignore', timeout: 1500 });
+    }
+    const child = spawn(process.execPath, [path.join(__dirname, 'pair-qr.js')], {
+      cwd: __dirname, windowsHide: true, stdio: 'ignore',
+    });
+    this.pairingLinkChild = child;
+    child.on('exit', () => {
+      this.pairingLinkChild = null;
+      this.pairingActive = false;
+      try { fs.unlinkSync(PAIRING_FLAG); } catch {}
+      this.tray.setState('reconnecting', '', '配对窗口结束，正在恢复常驻 Host');
+      this.spawnHost();
+    });
+  }
+
   /** 把最近 Codex 会话加密快照同步到云站；云端只存密文，不解密。 */
   async syncDialogCache() {
     if (this.stopping || this.cacheSyncing) return;
@@ -274,6 +318,8 @@ class Launcher {
 
   /** 每次启动（并每 30s）做全链路连通自检；快捷方式失效时自动重建。 */
   async checkConnectivity() {
+    // 兜底拉起：配对窗口结束后或 Host 意外退出未被 on('exit') 捕获时，自检自动恢复常驻。
+    if (!this.child && !this.pairingLinkChild && !fs.existsSync(PAIRING_FLAG)) this.spawnHost();
     const repaired = ensureShortcuts();
     const hostAlive = !!this.child;
     const codexOk = Boolean(CODEX_ENTRY) && fs.existsSync(CODEX_ENTRY);
@@ -309,16 +355,24 @@ class Launcher {
     if (!this.guardPid || !isPidAlive(this.guardPid)) this.spawnGuard();
     const s = readStatus();
     const alive = !!this.child;
-    const pairing = fs.existsSync(PAIRING_FLAG);
+    const pairing = this.pairingLinkChild || fs.existsSync(PAIRING_FLAG);
+    let linkReady = false;
+    if (this.pairingLinkChild && this.linkStartedAt) {
+      try { linkReady = fs.statSync(PAIRING_LINK_FILE).mtimeMs > this.linkStartedAt; } catch {}
+    }
     const state = alive ? s.state : pairing ? 'reconnecting' : 'offline';
     const tip = alive
       ? `Orbis Host · ${s.stateText}${s.activeSessions ? ` · ${s.activeSessions} 个活跃会话` : ''}`
+      : linkReady ? '配对内容已复制到剪贴板 · 请在 App 粘贴或点链接'
       : pairing ? 'Orbis 配对窗口开启中' : 'Orbis Host 未运行';
     this.tray.setState(state, s.badge, tip);
     this.tray.setStatus([
       `状态：${s.stateText}${alive ? '' : '（进程未运行）'}　活跃会话：${s.activeSessions}　${this.connectivity?.summary || '自检中…'}`,
       `Host ID：${s.hostId}`,
-      `云端 Relay：${RELAY_URL}　分享码：${SHARE_CODE}`,
+      linkReady
+        ? `配对内容已复制到剪贴板 · 完整链接见 ~/.orbis/pairing-link.txt`
+        : pairing ? `配对窗口开启中 · 即将生成配对链接与二维码`
+        : `云端 Relay：${RELAY_URL}　分享码：${SHARE_CODE}`,
     ]);
     if (this.tray.visible) this.tray.setLog(s.log);
   }

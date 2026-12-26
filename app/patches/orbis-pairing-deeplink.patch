@@ -1,0 +1,60 @@
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -68,6 +68,13 @@
+                 <data android:mimeType="text/csv" />
+                 <data android:mimeType="image/*" />
+             </intent-filter>
++            <!-- 本地端托盘配对链接 orbis://pair?payload=<base64url> 一次性载荷。 -->
++            <intent-filter>
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="orbis" android:host="pair" />
++            </intent-filter>
+         </activity>
+         <!-- Keep the installed launcher component so existing shortcuts and notifications survive upgrades. -->
+         <activity-alias
+--- a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
++++ b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
+@@ -248,9 +248,33 @@
+         }
+     }
+ 
++    /**
++     * 本地端托盘生成的配对链接：orbis://pair?payload=<base64url(v2 JSON)>。
++     * 解码后与扫码/手动粘贴走同一条 parsePairingQrV2 -> RemoteViewModel.pair 路径，
++     * 不引入新的配对协议，也不经过云端。
++     */
++    private fun consumePairingDeepLink(intent: Intent?) {
++        val uri = intent?.data ?: return
++        if (uri.scheme != "orbis" || uri.host != "pair") return
++        val encoded = uri.getQueryParameter("payload") ?: return
++        val raw = runCatching {
++            String(
++                android.util.Base64.decode(
++                    encoded,
++                    android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING,
++                ),
++                Charsets.UTF_8,
++            )
++        }.getOrNull() ?: return
++        val v2 = parsePairingQrV2(raw) ?: return
++        if (v2.exp * 1000 < System.currentTimeMillis()) return
++        ViewModelProvider(this)[RemoteViewModel::class.java].pair(v2.relayUrl, v2.code, raw)
++    }
++
+     override fun onNewIntent(intent: Intent) {
+         super.onNewIntent(intent)
+         consumeBotNotificationIntent(intent)
++        consumePairingDeepLink(intent)
+         externalImports.receive(intent)
+     }
+ 
+@@ -275,6 +299,7 @@
+         AppUpdateController.checkAutoIfNeeded(this)
+         if (savedInstanceState == null) {
+             consumeBotNotificationIntent(intent)
++            consumePairingDeepLink(intent)
+             externalImports.receive(intent)
+             Thread { purgeRetiredVoiceCleanupCredentials(applicationContext) }.start()
+         }

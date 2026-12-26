@@ -1,12 +1,14 @@
 'use strict';
 /**
- * 固定站一次性配对二维码生成器（不换站、不改 sharecode）。
+ * 本地端配对窗口协调器：生成一次性配对链接 + 二维码 + 配对内容（不换站、不改 sharecode）。
  *
- * 用法：node tray/pair-qr.js
+ * 配对能力与 E2E 密钥全部来自本地端 Orbis Host 的 `orbis pair --print-payload`；
+ * 本模块只负责常驻进程协调与输出形式（链接 / JSON / PNG），不新增配对协议。
+ * 由托盘「生成配对链接」按钮或 `node tray/pair-qr.js` 调用。
  *
- * 为什么需要它：`orbis pair` 拒绝在已有常驻 Host 的状态目录开窗（同 hostId 会在 Relay 上互踢）。
- * 本脚本写 `~/.orbis/pairing.window` 暂停 launcher 自动拉起 Host，短暂停掉常驻 Host 开配对窗口，
- * 扫完（或窗口过期）后清除标记，launcher 立即以 `--codex` 自动恢复 Host 并读取新设备 pskRoot。
+ * 为什么需要协调：`orbis pair` 拒绝在已有常驻 Host 的状态目录开窗（同 hostId 会在 Relay 上互踢）。
+ * 本模块写 `~/.orbis/pairing.window` 暂停 launcher 自动拉起 Host，短暂停掉常驻 Host 开配对窗口，
+ * 配对完成（或窗口过期）后清除标记，launcher 立即以 `--codex` 自动恢复 Host 并读取新设备 pskRoot。
  */
 const fs = require('fs');
 const os = require('os');
@@ -17,6 +19,7 @@ const HOME_ORBIS = path.join(os.homedir(), '.orbis');
 const FLAG = path.join(HOME_ORBIS, 'pairing.window');
 const DEVICES_FILE = path.join(HOME_ORBIS, 'devices.json');
 const PAYLOAD_FILE = path.join(HOME_ORBIS, 'pending-pairing.json');
+const LINK_FILE = path.join(HOME_ORBIS, 'pairing-link.txt');
 const QR_PNG = path.join(HOME_ORBIS, 'pairing-qr.png');
 const QR_LOG = path.join(HOME_ORBIS, 'pair-qr.log');
 const ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
@@ -93,6 +96,20 @@ async function main() {
   fs.writeFileSync(PAYLOAD_FILE, payload);
   log(`PAYLOAD ${payload}`);
 
+  // 同一份本地端 v2 载荷提供三种消费方式：深链、手动粘贴 JSON、二维码。
+  // 链接只承载本地端生成的密钥材料，不经过云端；App 加 orbis://pair 深链后可直接点开配对。
+  const link = `orbis://pair?payload=${Buffer.from(payload, 'utf8').toString('base64url')}`;
+  fs.writeFileSync(LINK_FILE, `${link}\n`);
+  log(`PAIRING_LINK ${link}`);
+  try {
+    const { setClipboard } = require('./win32-ui');
+    // 当前 App 已支持「手动输入 → 粘贴配对二维码内容」，优先复制 JSON 以便无需扫码直接配对。
+    const copied = setClipboard(payload);
+    log(`CLIPBOARD json=${copied}`);
+  } catch (e) {
+    log(`CLIPBOARD 失败（不影响链接/二维码配对）：${e.message}`);
+  }
+
   try {
     const mod = require(path.join(ORBIS_ROOT, 'node_modules', 'qrcode'));
     const QRCode = mod.default || mod;
@@ -102,7 +119,7 @@ async function main() {
     log(`QR PNG 生成失败（不影响用 PAYLOAD 文本配对）：${e.message}`);
   }
 
-  // 等待 App 扫码完成配对（devices.json 出现新设备），或窗口过期
+  // 等待 App 扫码/粘贴/深链完成配对（devices.json 出现新设备），或窗口过期
   const started = Date.now();
   let paired = false;
   let exitCode = null;
