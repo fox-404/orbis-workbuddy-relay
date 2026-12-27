@@ -237,7 +237,12 @@ class Launcher {
         ORBIS_CODEX_ENTRY: process.env.ORBIS_CODEX_ENTRY || CODEX_ENTRY,
         ORBIS_SHARE_CODE: SHARE_CODE,
         ORBIS_DISABLE_UPDATE_CHECK: '1',
+        // 常驻 Host 走 App/网页控制台自动化，不额外弹本机 Codex TUI 窗口；
+        // 同时剥离沙箱继承的 TERM=dumb，避免子进程 codex CLI 卡在
+        // "WARNING: TERM is set to dumb ... Continue anyway? [y/N]"。
+        ORBIS_CODEX_HEAD: process.env.ORBIS_CODEX_HEAD || '0',
       };
+      delete env.TERM;
       const out = fs.openSync(HOST_LOG, 'a');
       // Windows 上 hostCliProfile().headless=false，必须显式 --codex 才会预启动并注册
       // Codex 终端后端；否则手机发 runtime.command 会收到 runtime_offline。

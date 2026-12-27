@@ -1,0 +1,14 @@
+diff --git a/packages/host/src/codex-runtime.ts b/packages/host/src/codex-runtime.ts
+index 562dc39..8a44c26 100644
+--- a/packages/host/src/codex-runtime.ts
++++ b/packages/host/src/codex-runtime.ts
+@@ -7044,6 +7044,9 @@ export function codexHeadWindowLaunch(input: {
+       : `& ${[input.codexCommand.command, ...input.codexCommand.prefixArgs, ...CODEX_STARTUP_ARGS].map(quote).join(" ")} resume ${quote(input.sessionId)} --remote ${quote(input.endpoint)}`;
+   const script = [
+     "$env:CODEX_INTERNAL_ORIGINATOR_OVERRIDE = $null;",
++    // 宿主环境可能带 TERM=dumb（例如由 Agent/沙箱启动 Host），会让 codex TUI
++    // 停在 "WARNING: TERM is set to dumb ... Continue anyway? [y/N]" 等待输入。
++    "Remove-Item Env:TERM -ErrorAction SilentlyContinue;",
+     `if (${input.codexCommand === undefined ? "-not (Get-Command codex -ErrorAction SilentlyContinue)" : "$false"}) {`,
+     `Write-Host '找不到 codex 命令（PATH 里没有），无法 attach 本会话。' -ForegroundColor Red;`,
+     `Read-Host '按回车关闭窗口';`,

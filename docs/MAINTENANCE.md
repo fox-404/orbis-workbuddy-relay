@@ -49,6 +49,18 @@ App 已配对并 P2P 自动直连，但首页显示「暂无在线会话」的�
 
 验收：`~/.orbis/codex-desktop-endpoint.json` 生成，`host.log` 出现 `Codex Desktop 已就绪：已接入 Codex Desktop app-server（Orbis 包装器）` 与 `Codex 桌面会话已接入：thread=...`，`codex-desktop-recovery.json` 清除。**维护要求**：不要删除 `Orbis/bin/codex-launcher.exe`、`C:\Users\fox\AppData\Local\Orbis\wrapper\` 或改写用户环境变量 `CODEX_CLI_PATH`；原生方式重开 Codex Desktop 会再次导致 App 首页无在线会话，此时完全退出 Codex 并经 Orbis 包装器重新打开即可恢复，无需重新配对。
 
+### 2.4 本机 Codex TUI 弹窗卡在 `TERM=dumb` 的修复（2026-12-27 21:15）
+
+现象：Windows Terminal 弹出 PowerShell 窗口，显示 `WARNING: TERM is set to "dumb". Codex's interactive TUI may not work in this terminal. Continue anyway? [y/N]:`，停在输入提示。
+
+根因与归属：这是 Orbis `codexHeadWindowLaunch()`（`Orbis/packages/host/src/codex-runtime.ts:7032`）拉起的**本机会话可视化终端**，用 `codex resume <sessionId> --remote ws://127.0.0.1:<port>` 把会话 attach 到 Windows Terminal；与「App ↔ 固定站纯 Relay ↔ Host ↔ Codex Desktop」的自动化链路无关。宿主 Host 由 WorkBuddy 沙箱启动时继承了 `TERM=dumb`，导致 CLI 进入交互确认。
+
+修复：
+1. `tray/launcher.js` 启动 Host 的 `env` 中 `delete env.TERM`，并设 `ORBIS_CODEX_HEAD=0`（常驻 Host 不额外弹本机 TUI 窗口，自动化继续走 App / 网页控制台）。
+2. `Orbis/packages/host/src/codex-runtime.ts` 与 `dist/codex-runtime.js` 的 `codexHeadWindowLaunch` 脚本开头加 `Remove-Item Env:TERM -ErrorAction SilentlyContinue;`，保证以后显式开启 `ORBIS_CODEX_HEAD=1` 时也不会卡提示；补丁存 `app/patches/orbis-codex-head-term.patch`。
+
+验收：自检全绿 `自检✓ 云端✓ Host✓ Codex✓ 快捷方式✓ store=cloud hosts=1`，`host.log` 有 `Codex Desktop 已就绪：已接入 Codex Desktop app-server（Orbis 包装器）` 与 `Codex 桌面会话已接入`，卡住的旧终端已关闭。`ORBIS_CODEX_HEAD=0` 只影响本机额外 TUI 弹窗，不影响 Codex Desktop 会话广播与 App 自动化。
+
 ### 2.1 托盘图标注册修复（2026-12-24 23:29，重要）
 
 `Shell_NotifyIconW` 的 `NOTIFYICONDATAW` 在 Windows x64 完整尺寸为 **984 字节**（`hBalloonIcon` 位于偏移 976，8 字节对齐）。koffi 默认按 4 字节对齐打包成 **976 字节**，导致 `NIM_ADD` 返回 `E_FAIL (0x80004005)`、托盘图标完全不显示，角标与右键菜单随之不可用。
