@@ -1,0 +1,165 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index fba74e3..2403128 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -68,6 +68,13 @@
+                 <data android:mimeType="text/csv" />
+                 <data android:mimeType="image/*" />
+             </intent-filter>
++            <!-- 本地端托盘配对链接 orbis://pair?payload=<base64url> 一次性载荷。 -->
++            <intent-filter>
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="orbis" android:host="pair" />
++            </intent-filter>
+         </activity>
+         <!-- Keep the installed launcher component so existing shortcuts and notifications survive upgrades. -->
+         <activity-alias
+diff --git a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
+index 24c7e86..5031dd3 100644
+--- a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
++++ b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
+@@ -10,6 +10,7 @@ import android.widget.Toast
+ import android.content.Intent
+ import androidx.activity.ComponentActivity
+ import androidx.activity.viewModels
++import androidx.lifecycle.ViewModelProvider
+ import androidx.activity.compose.BackHandler
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.compose.setContent
+@@ -250,9 +251,21 @@ class MainActivity : ComponentActivity() {
+         }
+     }
+
++    /** 本地端托盘配对深链 orbis://pair?payload=<base64url(v2 JSON)>，与扫码/手动粘贴共用同一解析与配对路径。 */
++    private fun consumePairingDeepLink(intent: Intent?) {
++        val uri = intent?.data ?: return
++        if (!uri.scheme.equals("orbis", ignoreCase = true) ||
++            !uri.host.equals("pair", ignoreCase = true)) return
++        val encoded = uri.getQueryParameter("payload") ?: return
++        val raw = normalizePairingQrInput("orbis://pair?payload=$encoded")
++        val v2 = parsePairingQrV2(raw) ?: return
++        ViewModelProvider(this)[RemoteViewModel::class.java].pair(v2.relayUrl, v2.code, raw)
++    }
++
+     override fun onNewIntent(intent: Intent) {
+         super.onNewIntent(intent)
+         consumeBotNotificationIntent(intent)
++        consumePairingDeepLink(intent)
+         externalImports.receive(intent)
+     }
+
+@@ -277,7 +290,8 @@ class MainActivity : ComponentActivity() {
+         AppUpdateController.checkAutoIfNeeded(this)
+         if (savedInstanceState == null) {
+             consumeBotNotificationIntent(intent)
+-                externalImports.receive(intent)
++            consumePairingDeepLink(intent)
++            externalImports.receive(intent)
+             Thread { purgeRetiredVoiceCleanupCredentials(applicationContext) }.start()
+         }
+         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+@@ -1453,7 +1467,7 @@ private fun PairingScreen(
+             else L10n.tr("这是旧版二维码（无端到端加密材料）：请在电脑上重新执行 orbis pair")
+         }
+         clearError()
+-        pair(v2.relayUrl, v2.code, raw)
++        pair(v2.relayUrl, v2.code, normalizePairingQrInput(raw))
+         return null
+     }
+     Scaffold(
+diff --git a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+index f530219..a936450 100644
+--- a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
++++ b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+@@ -63,6 +63,9 @@ import com.google.mlkit.vision.common.InputImage
+ import kotlinx.serialization.Serializable
+ import kotlinx.serialization.decodeFromString
+ import kotlinx.serialization.json.Json
++import java.net.URLDecoder
++import java.util.Base64
++import java.util.Locale
+ import java.util.concurrent.Executors
+ import java.util.concurrent.atomic.AtomicBoolean
+
+@@ -106,9 +109,37 @@ data class PairingQrV2(
+     val shareCode: String? = null,
+ )
+
++/**
++ * 配对输入归一化：二维码原文、手动粘贴的托盘深链 `orbis://pair?payload=<base64url(JSON)>`
++ * 以及裸 base64url 串，统一还原为 v2 JSON 原文，使扫码/手动/深链三条入口共用一套解析与配对路径。
++ */
++internal fun normalizePairingQrInput(input: String): String {
++    var raw = input.trim()
++    if (raw.isEmpty() || raw.startsWith("{")) return raw
++    val lower = raw.lowercase(Locale.ROOT)
++    if (lower.startsWith("orbis://pair") || lower.startsWith("orbis:pair")) {
++        val query = raw.substringAfter('?', missingDelimiterValue = "")
++        val encoded = query.split('&').firstOrNull {
++            it.substringBefore('=').equals("payload", ignoreCase = true)
++        }?.substringAfter('=', missingDelimiterValue = "")?.trim().orEmpty()
++        if (encoded.isEmpty()) return raw
++        raw = runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded).trim()
++        if (raw.startsWith("{")) return raw
++    }
++    val candidate = raw.trimEnd('=')
++    if (candidate.isEmpty() || candidate.length % 4 == 1) return raw
++    if (!candidate.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '+' || it == '/' }) return raw
++    val decoded = runCatching {
++        val padded = candidate.replace('-', '+').replace('_', '/') +
++            "=".repeat((4 - candidate.length % 4) % 4)
++        String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
++    }.getOrNull() ?: return raw
++    return decoded.trim().takeIf { it.startsWith("{") } ?: raw
++}
++
+ internal fun parsePairingQrV2(raw: String): PairingQrV2? {
+     val payload = runCatching {
+-        pairingJson.decodeFromString<PairingQrV2Payload>(raw.trim())
++        pairingJson.decodeFromString<PairingQrV2Payload>(normalizePairingQrInput(raw))
+     }.getOrNull() ?: return null
+     if (payload.v != 2 || !isSupportedRelayUrl(payload.relayUrl)) return null
+     if (!payload.code.matches(Regex("^[A-Z0-9_-]{4,128}$"))) return null
+diff --git a/android/app/src/test/java/com/orbising/orbis/QrPairingTest.kt b/android/app/src/test/java/com/orbising/orbis/QrPairingTest.kt
+index 91b7c50..06db4bf 100644
+--- a/android/app/src/test/java/com/orbising/orbis/QrPairingTest.kt
++++ b/android/app/src/test/java/com/orbising/orbis/QrPairingTest.kt
+@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertNull
+ import org.junit.Test
++import java.util.Base64
+
+ class QrPairingTest {
+     @Test
+@@ -45,6 +46,28 @@ class QrPairingTest {
+         assertEquals("host", parsePairingQrV2(pasted)?.hostId)
+     }
+
++    // 托盘「复制配对链接」生成 orbis://pair?payload=<base64url(v2 JSON)>，
++    // 手动粘贴与深链唤起必须还原为与二维码相同的 v2 载荷，包括 shareCode。
++    @Test
++    fun `accepts pasted pairing deep link and base64url payloads`() {
++        val key = Crypto.toBase64Url(ByteArray(32) { 3 })
++        val json = """{"v":2,"relayUrl":"wss://orbis-workbuddy-relay.app.workbuddy.host","code":"LH_ILQ","hostId":"host","hostName":"computer","hostPub":"$key","psk":"$key","exp":9999999999999,"shareCode":"B3PFOZ6IUG"}"""
++        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray(Charsets.UTF_8))
++        for (input in listOf(
++            "orbis://pair?payload=$encoded",
++            "  orbis://pair?payload=$encoded\n",
++            encoded,
++            encoded + "==",
++        )) {
++            val parsed = parsePairingQrV2(input)
++            assertEquals("LH_ILQ", parsed?.code)
++            assertEquals("host", parsed?.hostId)
++            assertEquals("B3PFOZ6IUG", parsed?.shareCode)
++        }
++        assertNull(parsePairingQrV2("orbis://pair?payload=not-base64-json"))
++        assertNull(parsePairingQrV2("orbis://pair"))
++    }
++
+     @Test
+     fun `rejects malformed or public cleartext pairing payloads`() {
+         assertNull(parsePairingQrPayload("not-json"))

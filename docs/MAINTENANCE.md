@@ -33,7 +33,7 @@
 
 托盘图标右下角角标：绿=已连接、黄=重连中、红=离线；有活跃会话时显示数字。单击/双击或右键展开状态面板（Host ID、分享码/配对链接提示、云端 Relay、活跃会话、日志尾部、**配对链接展示框**、生成配对链接 / 复制配对链接 / 复制配对内容 / 隐藏到托盘 / 退出后台）。
 
-配对能力归属本地端 Orbis Host（`orbis pair`），托盘按钮只做常驻窗口协调与输出形式，不另造配对协议；点击「生成配对链接」后先弹出面板显示「正在生成」，随后**自动弹出面板完整展示 `orbis://pair?payload=<base64url>` 链接**，并提供「复制配对链接」与「复制配对内容」按钮；同时把 v2 JSON 复制到剪贴板（App「手动输入」可直接粘贴，无需扫码）、写入 `~/.orbis/pairing-link.txt` 与 `~/.orbis/pairing-qr.png`；窗口结束自动恢复常驻 Host。App 深链补丁见 `app/patches/orbis-pairing-deeplink.patch`。
+配对能力归属本地端 Orbis Host（`orbis pair`），托盘按钮只做常驻窗口协调与输出形式，不另造配对协议；点击「生成配对链接」后先弹出面板显示「正在生成」，随后**自动弹出面板完整展示 `orbis://pair?payload=<base64url>` 链接**，并提供「复制配对链接」与「复制配对内容」按钮；同时把 v2 JSON 复制到剪贴板（App「手动输入」可直接粘贴，无需扫码）、写入 `~/.orbis/pairing-link.txt` 与 `~/.orbis/pairing-qr.png`；窗口结束自动恢复常驻 Host。App 深链补丁见 `app/patches/orbis-pairing-deeplink.patch`，深链/Base64URL 手动粘贴输入兼容补丁见 `app/patches/orbis-pairing-link-input.patch`（2026-12-29 起已合入下载站 APK，扫码、手动粘贴 `orbis://pair?payload=...` 与点击深链三条入口统一归一化为 v2 JSON 后配对）。
 
 ### 2.2 固定站一次性配对（2026-12-26 17:24）
 
