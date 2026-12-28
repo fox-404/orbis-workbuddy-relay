@@ -123,9 +123,19 @@ function makeStartupGuardShortcut() {
   });
 }
 
+/** 重建 lnk 后通知 Explorer 刷新图标缓存，避免桌面显示旧图标/白图标。 */
+function refreshIconCache() {
+  try {
+    const koffi = require('koffi');
+    const SHChangeNotify = koffi.load('shell32.dll').func('void SHChangeNotify(int32, uint32, void*, void*)');
+    SHChangeNotify(0x08000000, 0x0000, null, null); // SHCNE_ASSOCCHANGED / SHCNF_IDLIST
+    return true;
+  } catch { return false; }
+}
+
 /**
  * 每次启动/自检校验三处快捷方式：目标文件与图标必须存在、参数与 ShowCommand 正确，
- * 任一不满足即重建。返回 repaired 路径列表。
+ * 任一不满足即重建并刷新图标缓存。返回 repaired 路径列表。
  */
 function ensureShortcuts() {
   const content = makeLauncherShortcut();
@@ -151,11 +161,13 @@ function ensureShortcuts() {
       repaired.push(out);
     }
   }
+  if (repaired.length) refreshIconCache();
   return repaired;
 }
 
 if (require.main === module) {
   for (const out of ensureShortcuts()) console.log('LNK repaired:', out);
+  refreshIconCache();
   console.log('LNK ok:', SHORTCUT_PATHS.length, 'entries,', makeLauncherShortcut().length, 'bytes');
 }
-module.exports = { makeShortcut, makeLauncherShortcut, makeStartupGuardShortcut, ensureShortcuts, SHORTCUT_PATHS, stableNodeExe };
+module.exports = { makeShortcut, makeLauncherShortcut, makeStartupGuardShortcut, ensureShortcuts, refreshIconCache, SHORTCUT_PATHS, stableNodeExe };

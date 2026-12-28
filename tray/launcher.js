@@ -188,6 +188,7 @@ class Launcher {
     hideConsole();
     acquireSingleInstance();
     this.tray.start();
+    this.restorePairing();
     this.tray.setStatus(['状态：启动中', 'Host ID：—', `分享码：${SHARE_CODE}`]);
     this.tray.setState('reconnecting', '', 'Orbis Host 启动中');
     this.spawnGuard();
@@ -284,6 +285,27 @@ class Launcher {
     } finally {
       this.spawning = false;
     }
+  }
+
+  /**
+   * 恢复仍在有效期内的配对二维码：面板重开/常驻重启后不应丢失已生成的二维码。
+   * 只接受与 pairing-link.txt 同源、且 exp 未过期的 v2 载荷，过期内容直接清空。
+   */
+  restorePairing() {
+    if (this.pairingLinkChild || this.pairingActive) return false;
+    try {
+      const json = fs.readFileSync(path.join(HOME_ORBIS, 'pending-pairing.json'), 'utf8').trim();
+      const link = fs.readFileSync(PAIRING_LINK_FILE, 'utf8').trim();
+      const payload = JSON.parse(json);
+      const encoded = link.split('payload=')[1] || '';
+      const sameSource = encoded && Buffer.from(encoded, 'base64url').toString('utf8').trim() === json;
+      if (sameSource && Number(payload.exp) > Date.now() / 1000 + 30) {
+        this.tray.setPairingLink(link, json);
+        return true;
+      }
+    } catch {}
+    this.tray.setPairingLink('', '');
+    return false;
   }
 
   /**
@@ -398,8 +420,13 @@ class Launcher {
     const alive = !!this.child;
     const pairing = this.pairingLinkChild || fs.existsSync(PAIRING_FLAG);
     let linkReady = false;
-    if (this.pairingLinkChild && this.linkStartedAt) {
-      try { linkReady = fs.statSync(PAIRING_LINK_FILE).mtimeMs > this.linkStartedAt; } catch {}
+    // 常驻重启后 pairingLinkChild/linkStartedAt 会丢失，改用 pairing.window 的创建时间兜底，
+    // 避免面板误报「即将生成配对链接与二维码」而看不到已生成的二维码。
+    let windowStartedAt = 0;
+    try { windowStartedAt = fs.statSync(PAIRING_FLAG).mtimeMs; } catch {}
+    const pairStartedAt = Math.max(this.linkStartedAt || 0, windowStartedAt);
+    if ((this.pairingLinkChild || windowStartedAt) && pairStartedAt) {
+      try { linkReady = fs.statSync(PAIRING_LINK_FILE).mtimeMs > pairStartedAt; } catch {}
     }
     // 链接生成后主动弹出状态面板展示完整 orbis://pair 链接，并同步可粘贴的 v2 JSON。
     if (linkReady && this.pairingShownAt !== this.linkStartedAt) {
@@ -425,7 +452,7 @@ class Launcher {
         : pairing ? `配对窗口开启中 · 即将生成配对链接与二维码`
         : `云端 Relay：${RELAY_URL}　分享码：${SHARE_CODE}`,
     ]);
-    if (this.tray.visible) this.tray.setLog(s.log);
+    if (this.tray.visible) this.tray.setLog(s.log.split(/\r?\n/).slice(-12).join('\n').slice(-2000));
   }
 
   shutdown() {
