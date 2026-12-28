@@ -7,6 +7,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 const HAS_LINK_INFO = 0x2;
 const HAS_NAME = 0x4;
@@ -39,7 +40,7 @@ function makeShortcut({ target, args, workingDir, icon, description, showCommand
   header.writeUInt32LE(0, 0x44); // Reserved2
   header.writeUInt32LE(0, 0x48); // Reserved3
 
-  // LinkInfo：绝对路径目标（本例为纯 ASCII 的 wscript.exe，中文路径放在 StringData 的 UTF-16LE 字段）
+  // LinkInfo：绝对路径目标（纯 ASCII 的 node-launcher.exe，中文路径放在 StringData 的 UTF-16LE 字段）
   const volumeId = Buffer.alloc(17);
   volumeId.writeUInt32LE(17, 0);
   volumeId.writeUInt32LE(3, 4); // DRIVE_FIXED
@@ -69,8 +70,25 @@ function makeShortcut({ target, args, workingDir, icon, description, showCommand
 }
 
 const TRAY = __dirname;
-const NODE_EXE = process.execPath;
 const LAUNCHER = path.join(TRAY, 'launcher.js');
+/**
+ * 快捷方式的目标不能指向 WorkBuddy 内置 node 的版本目录（升级会删旧版本导致 lnk 失效）。
+ * 在 ~/.orbis/ 建一份同卷硬链接（0 额外磁盘空间，原路径被删仍可用），失败则回退复制或当前 node。
+ */
+function stableNodeExe() {
+  const stable = path.join(os.homedir(), '.orbis', 'node-launcher.exe');
+  if (fs.existsSync(stable)) return stable;
+  try {
+    fs.mkdirSync(path.dirname(stable), { recursive: true });
+    fs.linkSync(process.execPath, stable);
+    return stable;
+  } catch {}
+  try {
+    fs.copyFileSync(process.execPath, stable);
+    return stable;
+  } catch {}
+  return process.execPath;
+}
 const SHORTCUT_PATHS = [
   path.join(process.env.USERPROFILE, 'Desktop', 'Orbis Host.lnk'),
   path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Orbis Host.lnk'),
@@ -79,7 +97,7 @@ const SHORTCUT_PATHS = [
 
 function makeLauncherShortcut() {
   return makeShortcut({
-    target: NODE_EXE,
+    target: stableNodeExe(),
     args: `"${LAUNCHER}"`,
     workingDir: TRAY,
     icon: `${path.join(TRAY, 'orbis.ico')},0`,
@@ -88,17 +106,25 @@ function makeLauncherShortcut() {
   });
 }
 
-/** 每次启动校验三处快捷方式；缺失或仍指向旧 wscript.exe 链时自动重建。返回 repaired 路径列表。 */
+/**
+ * 每次启动/自检校验三处快捷方式：目标文件与图标必须存在、参数与 ShowCommand 正确，
+ * 任一不满足即重建。返回 repaired 路径列表。
+ */
 function ensureShortcuts() {
   const content = makeLauncherShortcut();
-  const targetNeedle = Buffer.from(`${NODE_EXE}\0`, 'latin1');
+  const nodeExe = stableNodeExe();
+  const iconFile = path.join(TRAY, 'orbis.ico');
+  const targetNeedle = Buffer.from(`${nodeExe}\0`, 'latin1');
   const argsNeedle = Buffer.from(LAUNCHER, 'utf16le');
+  const iconNeedle = Buffer.from(iconFile, 'utf16le');
   const repaired = [];
   for (const out of SHORTCUT_PATHS) {
     let ok = false;
     try {
       const buf = fs.readFileSync(out);
-      ok = buf.includes(targetNeedle) && buf.includes(argsNeedle);
+      ok = buf.includes(targetNeedle) && buf.includes(argsNeedle) && buf.includes(iconNeedle)
+        && fs.existsSync(nodeExe) && fs.existsSync(iconFile)
+        && buf.readUInt32LE(0x3c) === 7;
     } catch {}
     if (!ok) {
       fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -113,4 +139,4 @@ if (require.main === module) {
   for (const out of ensureShortcuts()) console.log('LNK repaired:', out);
   console.log('LNK ok:', SHORTCUT_PATHS.length, 'entries,', makeLauncherShortcut().length, 'bytes');
 }
-module.exports = { makeShortcut, makeLauncherShortcut, ensureShortcuts, SHORTCUT_PATHS };
+module.exports = { makeShortcut, makeLauncherShortcut, ensureShortcuts, SHORTCUT_PATHS, stableNodeExe };

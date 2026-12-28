@@ -49,6 +49,19 @@ App 已配对并 P2P 自动直连，但首页显示「暂无在线会话」的�
 
 验收：`~/.orbis/codex-desktop-endpoint.json` 生成，`host.log` 出现 `Codex Desktop 已就绪：已接入 Codex Desktop app-server（Orbis 包装器）` 与 `Codex 桌面会话已接入：thread=...`，`codex-desktop-recovery.json` 清除。**维护要求**：不要删除 `Orbis/bin/codex-launcher.exe`、`C:\Users\fox\AppData\Local\Orbis\wrapper\` 或改写用户环境变量 `CODEX_CLI_PATH`；原生方式重开 Codex Desktop 会再次导致 App 首页无在线会话，此时完全退出 Codex 并经 Orbis 包装器重新打开即可恢复，无需重新配对。
 
+### 2.5 快捷方式稳定性加固（2026-12-28 14:47）
+
+现象：三处 `Orbis Host.lnk` 文件本身完好、自检 `shortcutsOk=true`，但用户反馈「快捷方式又坏了」。核查发现两个真实隐患：
+
+1. 目标指向 WorkBuddy 内置 node 的版本目录 `C:\Users\fox\.workbuddy\binaries\node\versions\22.23.4-6\node.exe`，WorkBuddy 升级删旧版本后 lnk 会失效；且 `ensureShortcuts()` 原先只比对字节 needle，不校验目标文件/图标是否存在。
+2. 常驻已在运行时双击快捷方式，`acquireSingleInstance()` 直接 `process.exit(0)`，没有任何可见反馈，体感等同「坏了」。
+
+修复：
+- `tray/make-shortcut.js` 新增 `stableNodeExe()`：在 `~/.orbis/node-launcher.exe` 建同卷硬链接（0 额外磁盘空间，原路径被删仍可用；失败回退复制或当前 node），三处 lnk 统一指向该稳定路径；`ensureShortcuts()` 增加目标文件、图标、ShowCommand=7 校验，任一不满足即重建。
+- `tray/launcher.js`：已有实例时写 `~/.orbis/show.panel` 后退出，常驻在 `refresh()`（每 2s）中消费标记并调用 `tray.show()` 展开状态面板。
+
+验收：三处 lnk 均指向 `C:\Users\fox\.orbis\node-launcher.exe` 且 `exists=true`，自检全绿 `repaired=0`；以与 lnk 完全等价的 target+args 模拟双击，新实例退出 0、标记被消费、`tray.log` 记录 `show ... visible=true`。**维护要求**：不要删除 `~/.orbis/node-launcher.exe`；若快捷方式被安全软件或系统清理，执行 `node tray/make-shortcut.js` 或等每 30s 自检自动重建。
+
 ### 2.4 本机 Codex TUI 弹窗卡在 `TERM=dumb` 的修复（2026-12-27 21:15）
 
 现象：Windows Terminal 弹出 PowerShell 窗口，显示 `WARNING: TERM is set to "dumb". Codex's interactive TUI may not work in this terminal. Continue anyway? [y/N]:`，停在输入提示。

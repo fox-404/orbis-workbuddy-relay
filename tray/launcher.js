@@ -23,6 +23,8 @@ const CONNECTIVITY_LOG = path.join(HOME_ORBIS, 'connectivity.log');
 const PAIRING_LINK_FILE = path.join(HOME_ORBIS, 'pairing-link.txt');
 // 配对窗口期间暂停拉起常驻 Host，避免同 hostId 的两个 runtime 在 Relay 上互踢。
 const PAIRING_FLAG = path.join(HOME_ORBIS, 'pairing.window');
+// 双击快捷方式时若常驻已在运行，新实例通过此标记请求已有实例弹出状态面板。
+const SHOW_PANEL_FLAG = path.join(HOME_ORBIS, 'show.panel');
 const DEFAULT_ORBIS_ROOT = path.resolve(__dirname, '..', '..', 'Orbis');
 // Codex Desktop 升级会更换 bin/<hash>/ 目录，硬编码版本路径会失效；启动时动态选最新的 codex.exe。
 function detectCodexEntry() {
@@ -66,7 +68,9 @@ function acquireSingleInstance() {
   if (fs.existsSync(LOCK_FILE)) {
     const old = Number(fs.readFileSync(LOCK_FILE, 'utf8').trim());
     if (old && old !== process.pid && isPidAlive(old)) {
-      console.error(`[tray] 已有实例在运行 (PID ${old})，退出`);
+      // 双击快捷方式时给出可见反馈：请求已有实例展开状态面板，而不是静默退出。
+      try { fs.writeFileSync(SHOW_PANEL_FLAG, String(Date.now())); } catch {}
+      console.error(`[tray] 已有实例在运行 (PID ${old})，请求展开面板后退出`);
       process.exit(0);
     }
   }
@@ -373,6 +377,11 @@ class Launcher {
   }
 
   refresh() {
+    // 双击快捷方式时新实例留下的请求：展开状态面板，避免「点了没反应」。
+    if (fs.existsSync(SHOW_PANEL_FLAG)) {
+      try { fs.unlinkSync(SHOW_PANEL_FLAG); } catch {}
+      this.tray.show();
+    }
     if (!this.guardPid || !isPidAlive(this.guardPid)) this.spawnGuard();
     const s = readStatus();
     const alive = !!this.child;
