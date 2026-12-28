@@ -206,9 +206,20 @@ class Launcher {
     process.on('SIGTERM', () => this.shutdown());
   }
 
-  /** 派生极轻量看护进程；与 guard.js 互保，主进程异常退出后 3 秒内自动拉回。 */
+  /** 读取 tray-guard.lock 中确实存活的看护 PID（可能由 Startup 独立拉起）。 */
+  guardAlivePid() {
+    try {
+      const pid = Number(fs.readFileSync(path.join(HOME_ORBIS, 'tray-guard.lock'), 'utf8').trim());
+      if (pid && pid !== process.pid && isPidAlive(pid)) return pid;
+    } catch {}
+    return 0;
+  }
+
+  /** 复用已有看护进程，或派生一个；与 guard.js 互保，主进程异常退出后 3 秒内自动拉回。 */
   spawnGuard() {
     if (this.stopping) return;
+    const existing = this.guardAlivePid();
+    if (existing) { this.guardPid = existing; return; }
     // 由 guard.js 自己的 tray-guard.lock 做单实例裁决：避免主进程误判陈旧锁 PID 而不派生。
     const child = spawn(process.execPath, [path.join(__dirname, 'guard.js')], {
       cwd: __dirname, windowsHide: true, detached: true, stdio: 'ignore',
@@ -382,7 +393,7 @@ class Launcher {
       try { fs.unlinkSync(SHOW_PANEL_FLAG); } catch {}
       this.tray.show();
     }
-    if (!this.guardPid || !isPidAlive(this.guardPid)) this.spawnGuard();
+    if (!this.guardAlivePid()) this.spawnGuard();
     const s = readStatus();
     const alive = !!this.child;
     const pairing = this.pairingLinkChild || fs.existsSync(PAIRING_FLAG);

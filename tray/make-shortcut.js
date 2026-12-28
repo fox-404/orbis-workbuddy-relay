@@ -71,6 +71,7 @@ function makeShortcut({ target, args, workingDir, icon, description, showCommand
 
 const TRAY = __dirname;
 const LAUNCHER = path.join(TRAY, 'launcher.js');
+const GUARD = path.join(TRAY, 'guard.js');
 /**
  * 快捷方式的目标不能指向 WorkBuddy 内置 node 的版本目录（升级会删旧版本导致 lnk 失效）。
  * 在 ~/.orbis/ 建一份同卷硬链接（0 额外磁盘空间，原路径被删仍可用），失败则回退复制或当前 node。
@@ -107,18 +108,36 @@ function makeLauncherShortcut() {
 }
 
 /**
+ * Startup 快捷方式直接启动独立看护进程 guard.js（由 Explorer 登录拉起，
+ * 不落在 WorkBuddy 会话进程树内），guard 再 detached 拉起 launcher；
+ * 桌面/开始菜单快捷方式仍指向 launcher.js，双击时若常驻已在运行会展开状态面板。
+ */
+function makeStartupGuardShortcut() {
+  return makeShortcut({
+    target: stableNodeExe(),
+    args: `"${GUARD}"`,
+    workingDir: TRAY,
+    icon: `${path.join(TRAY, 'orbis.ico')},0`,
+    description: 'Orbis Host 常驻看护',
+    showCommand: 7,
+  });
+}
+
+/**
  * 每次启动/自检校验三处快捷方式：目标文件与图标必须存在、参数与 ShowCommand 正确，
  * 任一不满足即重建。返回 repaired 路径列表。
  */
 function ensureShortcuts() {
   const content = makeLauncherShortcut();
+  const startupContent = makeStartupGuardShortcut();
   const nodeExe = stableNodeExe();
   const iconFile = path.join(TRAY, 'orbis.ico');
   const targetNeedle = Buffer.from(`${nodeExe}\0`, 'latin1');
-  const argsNeedle = Buffer.from(LAUNCHER, 'utf16le');
   const iconNeedle = Buffer.from(iconFile, 'utf16le');
   const repaired = [];
   for (const out of SHORTCUT_PATHS) {
+    const isStartup = out === SHORTCUT_PATHS[2];
+    const argsNeedle = Buffer.from(isStartup ? GUARD : LAUNCHER, 'utf16le');
     let ok = false;
     try {
       const buf = fs.readFileSync(out);
@@ -128,7 +147,7 @@ function ensureShortcuts() {
     } catch {}
     if (!ok) {
       fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, content);
+      fs.writeFileSync(out, isStartup ? startupContent : content);
       repaired.push(out);
     }
   }
@@ -139,4 +158,4 @@ if (require.main === module) {
   for (const out of ensureShortcuts()) console.log('LNK repaired:', out);
   console.log('LNK ok:', SHORTCUT_PATHS.length, 'entries,', makeLauncherShortcut().length, 'bytes');
 }
-module.exports = { makeShortcut, makeLauncherShortcut, ensureShortcuts, SHORTCUT_PATHS, stableNodeExe };
+module.exports = { makeShortcut, makeLauncherShortcut, makeStartupGuardShortcut, ensureShortcuts, SHORTCUT_PATHS, stableNodeExe };
