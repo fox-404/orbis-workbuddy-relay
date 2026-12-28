@@ -35,6 +35,8 @@
 
 配对能力归属本地端 Orbis Host（`orbis pair`），托盘按钮只做常驻窗口协调与输出形式，不另造配对协议；点击「生成配对链接」后先弹出面板显示「正在生成」，随后**自动弹出面板完整展示 `orbis://pair?payload=<base64url>` 链接**，并提供「复制配对链接」与「复制配对内容」按钮；同时把 v2 JSON 复制到剪贴板（App「手动输入」可直接粘贴，无需扫码）、写入 `~/.orbis/pairing-link.txt` 与 `~/.orbis/pairing-qr.png`；窗口结束自动恢复常驻 Host。App 深链补丁见 `app/patches/orbis-pairing-deeplink.patch`，深链/Base64URL 手动粘贴输入兼容补丁见 `app/patches/orbis-pairing-link-input.patch`（2026-12-29 起已合入下载站 APK，扫码、手动粘贴 `orbis://pair?payload=...` 与点击深链三条入口统一归一化为 v2 JSON 后配对）。
 
+**精简版 APK（2026-12-29，补丁 `app/patches/orbis-slim-build.patch`）**：下载站现下发 `slim` 构建（debug 签名，非 debuggable，R8 + 资源压缩），安装包由 62.61 MB 降至 11.29 MB。扫码引擎由 ML Kit `barcode-scanning`（4 ABI × 约 5 MB 的 `libbarhopper_v3.so` + 0.88 MB TFLite 模型）替换为纯 Java `com.google.zxing:core:3.5.3`，保留相机取景与相册选图；`SlimFeatures.kt` 的编译期常量关闭 Bot、远程桌面、Agent/Providers、下载管理、资源管理、语音输入、附件上传、应用更新检查与反馈横幅，R8 折叠死分支并剔除对应页面类与资源；保留配对（扫码/深链/手动）、自动直连、会话列表/继续旧对话/新建对话、消息收发与基础设置。JVM 全量 1187 项单测通过。
+
 ### 2.2 固定站一次性配对（2026-12-26 17:24）
 
 `orbis pair` 拒绝在已有常驻 Host 的状态目录开窗（同 `hostId` 会在 Relay 上互踢）。托盘「生成配对链接」按钮（`launcher.js:startPairingLink()`）或直接 `node tray/pair-qr.js` 负责完整协调：写 `~/.orbis/pairing.window` 暂停 launcher 自动拉起 Host → 停常驻 Host 并等 `loopback.json` 锁释放 → 以 `ORBIS_SHARE_CODE=B3PFOZ6IUG` 运行本地端 `orbis pair --print-payload` → 输出 `~/.orbis/pairing-link.txt`、`~/.orbis/pending-pairing.json`、`~/.orbis/pairing-qr.png`，并把 v2 JSON 复制到剪贴板 → 检测到 `~/.orbis/devices.json` 新增设备或窗口过期后清标记，launcher 立即以 `--codex` 自动恢复 Host 并读取新设备 `pskRoot`。`checkConnectivity()` 每 30s 兜底检查无配对窗口且无 Host 时自动拉起，避免窗口结束后常驻不恢复；`spawnHost()` 以 `spawning` / `pendingRestart` 防重入，避免 `clearStaleLoopback()` 异步期间并发拉起两个 Host 抢单实例锁。

@@ -1,0 +1,716 @@
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index 0dbafc7..c624c35 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -74,6 +74,14 @@ android {
+     }
+
+     buildTypes {
++        // 下发用精简包：非 debuggable 才能启用 R8 完整优化；沿用 debug 签名以保证已装用户可直接覆盖升级。
++        create("slim") {
++            isDebuggable = false
++            isMinifyEnabled = true
++            isShrinkResources = true
++            signingConfig = signingConfigs.getByName("debug")
++            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
++        }
+         release {
+             val missing = releaseSigning.filterValues { it == null }.keys
+             if (missing.isEmpty()) signingConfig = signingConfigs.getByName("release")
+@@ -145,7 +153,8 @@ dependencies {
+     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+-    implementation("com.google.mlkit:barcode-scanning:17.3.0")
++    // 纯 Java QR 解码：ML Kit barcode-scanning 自带 4 ABI × 5MB 原生库，与精简目标不符。
++    implementation("com.google.zxing:core:3.5.3")
+     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+     // E2E 加密的 X25519：直接用 BC 的 RFC 7748 底层 API（不走 JCE provider，
+diff --git a/android/app/src/main/java/com/orbising/orbis/SlimFeatures.kt b/android/app/src/main/java/com/orbising/orbis/SlimFeatures.kt
+new file mode 100644
+index 0000000..9448427
+--- /dev/null
++++ b/android/app/src/main/java/com/orbising/orbis/SlimFeatures.kt
+@@ -0,0 +1,22 @@
++package com.orbising.orbis
++
++/**
++ * WorkBuddy 下发精简版的功能开关。
++ *
++ * 全部为 const val：slim 构建开启 R8 后常量会被折叠，未启用功能对应的分支、
++ * 只被这些分支引用的类与资源会一起被 shrink，既缩小安装包也减少运行时开销。
++ * 保留的核心链路：配对（扫码/深链/手动）→ 自动直连 → 会话列表/继续旧对话/新建对话
++ * → 消息收发 → 基础设置。
++ */
++internal object SlimFeatures {
++    const val BOT = false
++    const val REMOTE_DESKTOP = false
++    const val AGENT_PROVIDERS = false
++    const val DOWNLOADS = false
++    const val RESOURCES = false
++    const val VOICE = false
++    const val ATTACHMENTS = false
++    const val QUESTIONNAIRE = true
++    const val APP_UPDATE = false
++    const val FEEDBACK_BANNER = false
++}
+diff --git a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+index d8a5208..c65c72d 100644
+--- a/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
++++ b/android/app/src/main/java/com/orbising/orbis/QrPairing.kt
+@@ -5,7 +5,12 @@ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.content.Intent
+ import android.content.pm.PackageManager
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.ImageDecoder
++import android.graphics.Matrix
+ import android.net.Uri
++import android.os.Build
+ import android.provider.Settings
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.PickVisualMediaRequest
+@@ -56,18 +61,63 @@ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.viewinterop.AndroidView
+ import androidx.core.content.ContextCompat
+ import androidx.lifecycle.compose.LocalLifecycleOwner
+-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+-import com.google.mlkit.vision.barcode.BarcodeScanning
+-import com.google.mlkit.vision.barcode.common.Barcode
+-import com.google.mlkit.vision.common.InputImage
++import com.google.zxing.BinaryBitmap
++import com.google.zxing.RGBLuminanceSource
++import com.google.zxing.common.HybridBinarizer
++import com.google.zxing.qrcode.QRCodeReader
+ import kotlinx.serialization.Serializable
+ import kotlinx.serialization.decodeFromString
+ import kotlinx.serialization.json.Json
++import java.net.URLDecoder
++import java.util.Base64
++import java.util.Locale
+ import java.util.concurrent.Executors
+ import java.util.concurrent.atomic.AtomicBoolean
+
+ private val pairingJson = Json { ignoreUnknownKeys = true }
+
++/** 纯 Java QR 解码，替代 ML Kit 原生识别引擎（每 ABI 约 5MB 的 libbarhopper_v3.so）。 */
++internal fun decodeQrBitmap(source: Bitmap): String? {
++    var current = if (source.config == Bitmap.Config.HARDWARE) {
++        source.copy(Bitmap.Config.ARGB_8888, false)
++    } else source
++    for (rotation in intArrayOf(0, 90, 180, 270)) {
++        decodeQrOnce(current)?.let { return it }
++        if (rotation != 270) {
++            val rotated = Bitmap.createBitmap(
++                current, 0, 0, current.width, current.height,
++                Matrix().apply { postRotate(90f) }, false,
++            )
++            current = rotated
++        }
++    }
++    return null
++}
++
++private fun decodeQrOnce(bitmap: Bitmap): String? {
++    val w = bitmap.width
++    val h = bitmap.height
++    if (w <= 0 || h <= 0) return null
++    val pixels = IntArray(w * h)
++    bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
++    val luminance = RGBLuminanceSource(w, h, pixels)
++    return runCatching {
++        QRCodeReader().decode(BinaryBitmap(HybridBinarizer(luminance))).text
++    }.getOrNull()
++}
++
++private fun decodeQrFromUri(context: Context, uri: Uri): String? = runCatching {
++    val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
++        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, _, _ ->
++            decoder.isMutableRequired = true
++            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
++        }
++    } else {
++        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
++    }
++    bitmap?.let(::decodeQrBitmap)
++}.getOrNull()
++
+ @Serializable
+ private data class PairingQrPayload(
+     val version: Int,
+@@ -103,11 +153,40 @@ data class PairingQrV2(
+     val psk: String,
+     val exp: Long,
+     val lan: List<LanEndpoint> = emptyList(),
++    val shareCode: String? = null,
+ )
+
++/**
++ * 配对输入归一化：二维码原文、手动粘贴的托盘深链 `orbis://pair?payload=<base64url(JSON)>`
++ * 以及裸 base64url 串，统一还原为 v2 JSON 原文，使扫码/手动/深链三条入口共用一套解析与配对路径。
++ */
++internal fun normalizePairingQrInput(input: String): String {
++    var raw = input.trim()
++    if (raw.isEmpty() || raw.startsWith("{")) return raw
++    val lower = raw.lowercase(Locale.ROOT)
++    if (lower.startsWith("orbis://pair") || lower.startsWith("orbis:pair")) {
++        val query = raw.substringAfter('?', missingDelimiterValue = "")
++        val encoded = query.split('&').firstOrNull {
++            it.substringBefore('=').equals("payload", ignoreCase = true)
++        }?.substringAfter('=', missingDelimiterValue = "")?.trim().orEmpty()
++        if (encoded.isEmpty()) return raw
++        raw = runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded).trim()
++        if (raw.startsWith("{")) return raw
++    }
++    val candidate = raw.trimEnd('=')
++    if (candidate.isEmpty() || candidate.length % 4 == 1) return raw
++    if (!candidate.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '+' || it == '/' }) return raw
++    val decoded = runCatching {
++        val padded = candidate.replace('-', '+').replace('_', '/') +
++            "=".repeat((4 - candidate.length % 4) % 4)
++        String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
++    }.getOrNull() ?: return raw
++    return decoded.trim().takeIf { it.startsWith("{") } ?: raw
++}
++
+ internal fun parsePairingQrV2(raw: String): PairingQrV2? {
+     val payload = runCatching {
+-        pairingJson.decodeFromString<PairingQrV2Payload>(raw.trim())
++        pairingJson.decodeFromString<PairingQrV2Payload>(normalizePairingQrInput(raw))
+     }.getOrNull() ?: return null
+     if (payload.v != 2 || !isSupportedRelayUrl(payload.relayUrl)) return null
+     if (!payload.code.matches(Regex("^[A-Z0-9_-]{4,128}$"))) return null
+@@ -125,6 +204,7 @@ internal fun parsePairingQrV2(raw: String): PairingQrV2? {
+         psk = payload.psk,
+         exp = payload.exp,
+         lan = payload.lan.filter { it.url() != null }.distinct().take(16),
++        shareCode = payload.shareCode?.trim()?.takeIf(String::isNotEmpty),
+     )
+ }
+
+@@ -139,6 +219,7 @@ private data class PairingQrV2Payload(
+     val psk: String,
+     val exp: Long,
+     val lan: List<LanEndpoint> = emptyList(),
++    val shareCode: String? = null,
+ )
+
+ /** Returns the rejection reason, or null once the payload started pairing. */
+@@ -160,11 +241,6 @@ fun QrScannerSheet(
+         ActivityResultContracts.RequestPermission(),
+     ) { granted -> hasPermission = granted }
+     // 电脑屏幕上的二维码、别人转发到聊天里的截图都用这条路：不用对着屏幕扫。
+-    val scanner = remember {
+-        BarcodeScanning.getClient(
+-            BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build(),
+-        )
+-    }
+     val executor = remember { Executors.newSingleThreadExecutor() }
+     val imagePicker = rememberLauncherForActivityResult(
+         ActivityResultContracts.PickVisualMedia(),
+@@ -172,11 +248,7 @@ fun QrScannerSheet(
+         if (uri == null) return@rememberLauncherForActivityResult
+         error = null
+         executor.execute {
+-            val image = runCatching { InputImage.fromFilePath(context, uri) }.getOrNull()
+-            val read = image?.let { input ->
+-                runCatching { com.google.android.gms.tasks.Tasks.await(scanner.process(input)) }.getOrNull()
+-            }
+-            val raw = read?.firstNotNullOfOrNull { it.rawValue }
++            val raw = decodeQrFromUri(context, uri)
+             ContextCompat.getMainExecutor(context).execute {
+                 if (raw == null) error = L10n.tr("这张图片里没有找到二维码")
+                 else error = onPayloadUpdated(raw)
+@@ -184,7 +256,7 @@ fun QrScannerSheet(
+         }
+     }
+     DisposableEffect(Unit) {
+-        onDispose { scanner.close(); executor.shutdown() }
++        onDispose { executor.shutdown() }
+     }
+
+     LaunchedEffect(Unit) {
+@@ -302,29 +374,46 @@ private fun QrCameraPreview(
+         val cameraExecutor = Executors.newSingleThreadExecutor()
+         val delivered = AtomicBoolean(false)
+         val disposed = AtomicBoolean(false)
+-        val scanner = BarcodeScanning.getClient(
+-            BarcodeScannerOptions.Builder()
+-                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+-                .build(),
+-        )
+         val analysis = ImageAnalysis.Builder()
++            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+             .build()
+         analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+-            val mediaImage = imageProxy.image
+-            if (mediaImage == null || delivered.get()) {
++            val image = imageProxy.image
++            if (image == null || delivered.get()) {
+                 imageProxy.close()
+                 return@setAnalyzer
+             }
+-            val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+-            scanner.process(image)
+-                .addOnSuccessListener { barcodes ->
+-                    val raw = barcodes.firstOrNull()?.rawValue
+-                    if (raw != null && delivered.compareAndSet(false, true)) {
+-                        ContextCompat.getMainExecutor(context).execute { onPayloadUpdated(raw) }
+-                    }
++            try {
++                val plane = image.planes[0]
++                val w = image.width
++                val h = image.height
++                val bytes = ByteArray(plane.buffer.remaining())
++                plane.buffer.duplicate().get(bytes)
++                val pixels = IntArray(w * h)
++                for (i in 0 until w * h) {
++                    val o = i * 4
++                    val r = bytes[o].toInt() and 0xFF
++                    val g = bytes[o + 1].toInt() and 0xFF
++                    val b = bytes[o + 2].toInt() and 0xFF
++                    pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
++                }
++                val rotation = imageProxy.imageInfo.rotationDegrees
++                val frame = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
++                    setPixels(pixels, 0, w, 0, 0, w, h)
+                 }
+-                .addOnCompleteListener { imageProxy.close() }
++                val oriented = if (rotation != 0) {
++                    Bitmap.createBitmap(frame, 0, 0, w, h, Matrix().apply { postRotate(rotation.toFloat()) }, false)
++                } else frame
++                val raw = decodeQrBitmap(oriented)
++                if (raw != null && delivered.compareAndSet(false, true)) {
++                    ContextCompat.getMainExecutor(context).execute { onPayloadUpdated(raw) }
++                }
++            } catch (_: Exception) {
++                // 单帧解码失败（如相机尚未对焦）直接丢弃，下一帧继续。
++            } finally {
++                imageProxy.close()
++            }
+         }
+
+         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+@@ -352,7 +441,6 @@ private fun QrCameraPreview(
+             disposed.set(true)
+             analysis.clearAnalyzer()
+             cameraProvider?.unbindAll()
+-            scanner.close()
+             cameraExecutor.shutdown()
+         }
+     }
+diff --git a/android/app/src/main/java/com/orbising/orbis/HomeTabs.kt b/android/app/src/main/java/com/orbising/orbis/HomeTabs.kt
+index 0ea1894..64223f9 100644
+--- a/android/app/src/main/java/com/orbising/orbis/HomeTabs.kt
++++ b/android/app/src/main/java/com/orbising/orbis/HomeTabs.kt
+@@ -56,6 +56,8 @@ internal fun HomeTabBar(
+         val feedbackGeometry = LocalFeedbackGeometry.current
+         val visibleTabs = remember(showBotTab, botMode) {
+             when {
++                !SlimFeatures.BOT && !SlimFeatures.AGENT_PROVIDERS ->
++                    listOf(HomeTab.Chat, HomeTab.Settings)
+                 botMode -> listOf(HomeTab.Bot, HomeTab.Providers, HomeTab.Settings)
+                 showBotTab -> HomeTab.entries
+                 else -> HomeTab.entries.filter { it != HomeTab.Bot }
+diff --git a/android/app/src/main/java/com/orbising/orbis/DesignSettings.kt b/android/app/src/main/java/com/orbising/orbis/DesignSettings.kt
+index ccac28f..f6942a2 100644
+--- a/android/app/src/main/java/com/orbising/orbis/DesignSettings.kt
++++ b/android/app/src/main/java/com/orbising/orbis/DesignSettings.kt
+@@ -50,7 +50,9 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+     val telemetryScope = rememberCoroutineScope()
+     val context = androidx.compose.ui.platform.LocalContext.current
+     var voiceInputOpen by rememberSaveable { mutableStateOf(false) }
+-    var voiceInputSummary by remember { mutableStateOf(OrbisCloudVoiceStore.currentStatusSummary(context)) }
++    var voiceInputSummary by remember {
++        mutableStateOf(if (SlimFeatures.VOICE) OrbisCloudVoiceStore.currentStatusSummary(context) else "")
++    }
+     LaunchedEffect(model, state.hostId, state.connection) {
+         if (model == null || !model.hasActiveRelayPairing()) {
+             telemetryStatus = L10n.tr("配对 Relay 后可设置")
+@@ -69,7 +71,7 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+             telemetryStatus = L10n.tr("无法读取遥测设置")
+         }
+     }
+-    if (fallbackResourcesOpen) {
++    if (SlimFeatures.RESOURCES && fallbackResourcesOpen) {
+         ResourceManagerScreen(
+             snapshot = state.hostResourceSnapshot,
+             loading = state.hostResourcesLoading,
+@@ -85,7 +87,7 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+         )
+         return
+     }
+-    if (fallbackRemoteDesktopOpen) {
++    if (SlimFeatures.REMOTE_DESKTOP && fallbackRemoteDesktopOpen) {
+         RemoteDesktopScreen(
+             state = state,
+             controller = model?.remoteDesktopFor(state.hostId),
+@@ -104,7 +106,7 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+                 .padding(horizontal = 20.dp, vertical = 16.dp),
+             verticalArrangement = Arrangement.spacedBy(24.dp),
+         ) {
+-            if (state.supportsHostBot && state.botSnapshot?.enabled != false) {
++            if (SlimFeatures.BOT && state.supportsHostBot && state.botSnapshot?.enabled != false) {
+                 SettingsGroup(L10n.tr("工作模式"), padding = 16.dp, tag = "settings-app-mode-group") {
+                     OrbisAppModeSwitcher()
+                 }
+@@ -139,14 +141,16 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+                         else L10n.tr("已断开")
+                     SettingsStatusPill(label = label, color = color, working = working)
+                 }
+-                SettingsRowDivider()
+-                SettingsRow(
+-                    title = L10n.tr("资源管理"),
+-                    tag = "settings-resources",
+-                    value = state.hostResourceSnapshot?.let { formatResourceBytes(it.summary.trackedBytes) },
+-                    onClick = { if (onOpenResources != null) onOpenResources() else fallbackResourcesOpen = true },
+-                )
+-                if (state.canOpenRemoteDesktop) {
++                if (SlimFeatures.RESOURCES) {
++                    SettingsRowDivider()
++                    SettingsRow(
++                        title = L10n.tr("资源管理"),
++                        tag = "settings-resources",
++                        value = state.hostResourceSnapshot?.let { formatResourceBytes(it.summary.trackedBytes) },
++                        onClick = { if (onOpenResources != null) onOpenResources() else fallbackResourcesOpen = true },
++                    )
++                }
++                if (SlimFeatures.REMOTE_DESKTOP && state.canOpenRemoteDesktop) {
+                     SettingsRowDivider()
+                     SettingsRow(
+                         title = L10n.tr("远程桌面"),
+@@ -227,13 +231,15 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+                         modifier = Modifier.testTag("settings-show-tool-output").semantics { contentDescription = showToolOutputTitle },
+                     )
+                 }
+-                SettingsRowDivider()
+-                SettingsRow(
+-                    title = L10n.tr("语音输入"),
+-                    tag = "settings-voice-input",
+-                    value = voiceInputSummary,
+-                    onClick = { voiceInputOpen = true },
+-                )
++                if (SlimFeatures.VOICE) {
++                    SettingsRowDivider()
++                    SettingsRow(
++                        title = L10n.tr("语音输入"),
++                        tag = "settings-voice-input",
++                        value = voiceInputSummary,
++                        onClick = { voiceInputOpen = true },
++                    )
++                }
+             }
+
+             SettingsListGroup(L10n.tr("语言"), tag = "settings-language-group") {
+@@ -250,7 +256,7 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+                 )
+             }
+
+-            SettingsListGroup(L10n.tr("版本"), tag = "settings-version-group") {
++            if (SlimFeatures.APP_UPDATE) SettingsListGroup(L10n.tr("版本"), tag = "settings-version-group") {
+                 val availableUpdate = AppUpdateController.availableUpdate
+                 val checking = AppUpdateController.checking
+                 val currentVersionText = "v${AppUpdateController.currentVersionName.removePrefix("v")}"
+@@ -322,7 +328,7 @@ internal fun DesignSettingsScreen(state: RemoteState, onBack: () -> Unit, root:
+             }
+         }
+     }
+-    if (voiceInputOpen) {
++    if (SlimFeatures.VOICE && voiceInputOpen) {
+         OrbisCloudVoiceSettingsSheet(
+             onSaved = { voiceInputSummary = OrbisCloudVoiceStore.currentStatusSummary(context) },
+             onDismiss = { voiceInputOpen = false },
+diff --git a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
+index 64de60f..7886947 100644
+--- a/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
++++ b/android/app/src/main/java/com/orbising/orbis/MainActivity.kt
+@@ -10,6 +10,7 @@ import android.widget.Toast
+ import android.content.Intent
+ import androidx.activity.ComponentActivity
+ import androidx.activity.viewModels
++import androidx.lifecycle.ViewModelProvider
+ import androidx.activity.compose.BackHandler
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.compose.setContent
+@@ -250,16 +251,28 @@ class MainActivity : ComponentActivity() {
+         }
+     }
+
++    /** 本地端托盘配对深链 orbis://pair?payload=<base64url(v2 JSON)>，与扫码/手动粘贴共用同一解析与配对路径。 */
++    private fun consumePairingDeepLink(intent: Intent?) {
++        val uri = intent?.data ?: return
++        if (!uri.scheme.equals("orbis", ignoreCase = true) ||
++            !uri.host.equals("pair", ignoreCase = true)) return
++        val encoded = uri.getQueryParameter("payload") ?: return
++        val raw = normalizePairingQrInput("orbis://pair?payload=$encoded")
++        val v2 = parsePairingQrV2(raw) ?: return
++        ViewModelProvider(this)[RemoteViewModel::class.java].pair(v2.relayUrl, v2.code, raw)
++    }
++
+     override fun onNewIntent(intent: Intent) {
+         super.onNewIntent(intent)
+         consumeBotNotificationIntent(intent)
++        consumePairingDeepLink(intent)
+         externalImports.receive(intent)
+     }
+
+     override fun onResume() {
+         super.onResume()
+         AppLocalization.refreshSystemLanguage()
+-        AppUpdateController.onHostResume(this)
++        if (SlimFeatures.APP_UPDATE) AppUpdateController.onHostResume(this)
+     }
+
+     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+@@ -273,12 +286,15 @@ class MainActivity : ComponentActivity() {
+         AppAppearance.configure(this)
+         AppChatPreferences.configure(this)
+         OrbisAppModeState.ensureLoaded(this)
+-        AppUpdateController.configure(this)
+-        AppUpdateController.checkAutoIfNeeded(this)
++        if (SlimFeatures.APP_UPDATE) {
++            AppUpdateController.configure(this)
++            AppUpdateController.checkAutoIfNeeded(this)
++        }
+         if (savedInstanceState == null) {
+             consumeBotNotificationIntent(intent)
++            consumePairingDeepLink(intent)
+             externalImports.receive(intent)
+-            Thread { purgeRetiredVoiceCleanupCredentials(applicationContext) }.start()
++            if (SlimFeatures.VOICE) Thread { purgeRetiredVoiceCleanupCredentials(applicationContext) }.start()
+         }
+         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+@@ -380,7 +396,7 @@ internal fun RemoteApp(
+ ) {
+     val appContext = androidx.compose.ui.platform.LocalContext.current
+     remember(appContext) { OrbisAppModeState.ensureLoaded(appContext) }
+-    val effectiveBotMode = state.prefersBotHome(OrbisAppModeState.current)
++    val effectiveBotMode = SlimFeatures.BOT && state.prefersBotHome(OrbisAppModeState.current)
+     val botTabAvailable = effectiveBotMode
+     val actionHaptic = rememberActionHaptic()
+     val modelLifecycle = LocalLifecycleOwner.current
+@@ -484,6 +500,8 @@ internal fun RemoteApp(
+         resolveEffectiveBotRuntime(state.runtimes, state.botSnapshot)
+     }
+     fun switchRootTab(nextTab: HomeTab) {
++        if (!SlimFeatures.BOT && nextTab == HomeTab.Bot) return
++        if (!SlimFeatures.AGENT_PROVIDERS && nextTab == HomeTab.Providers) return
+         cancelLaunchIntro()
+         viewingBotWorkerOverlay = false
+         if (nextTab == HomeTab.Bot) {
+@@ -606,6 +624,7 @@ internal fun RemoteApp(
+     val rootContext = androidx.compose.ui.platform.LocalContext.current
+     val rootHostActivity = remember(rootContext) { rootContext.findHostActivity() }
+     fun openRemoteDesktop(fromChat: Boolean) {
++        if (!SlimFeatures.REMOTE_DESKTOP) return
+         cancelLaunchIntro()
+         allDownloadsOpen = false
+         if (compactDrawerState.isOpen) {
+@@ -674,7 +693,7 @@ internal fun RemoteApp(
+                     model.openRuntime(hostId, runtimeId)
+                 },
+                 onCloseRuntimes = model::closeRuntimesOn,
+-                onOpenDownloads = { cancelLaunchIntro(); allDownloadsOpen = true },
++                onOpenDownloads = if (SlimFeatures.DOWNLOADS) ({ cancelLaunchIntro(); allDownloadsOpen = true }) else ({}),
+                 onOpenRemoteDesktop = if (activeRemoteDesktopMiniWindow) null else ({ openRemoteDesktop(fromChat = false) }),
+                 onSelectHost = { hostId -> cancelLaunchIntro(); model.selectHost(hostId) },
+                 onCatalogVisibility = model::setCatalogVisible,
+@@ -715,7 +734,7 @@ internal fun RemoteApp(
+                 rootStateHolder.SaveableStateProvider(displayedTab.key) {
+                     when (displayedTab) {
+                         HomeTab.Chat -> runtimeList()
+-                        HomeTab.Bot -> OrbisBotWorkspaceScreen(
++                        HomeTab.Bot -> if (SlimFeatures.BOT) OrbisBotWorkspaceScreen(
+                             state = state,
+                             model = model,
+                             activeBotRuntime = activeBotRuntime,
+@@ -725,7 +744,7 @@ internal fun RemoteApp(
+                             onFirstDraftSend = { firstDraftSend = null },
+                             onAbandonLaunch = { openNewSessionDraft(it) },
+                             onOpenBotSettings = { model.refreshHostBot(); botSettingsOpen = true },
+-                            onOpenDownloads = { cancelLaunchIntro(); allDownloadsOpen = true },
++                            onOpenDownloads = if (SlimFeatures.DOWNLOADS) ({ cancelLaunchIntro(); allDownloadsOpen = true }) else ({}),
+                             onOpenRemoteDesktop = if (activeRemoteDesktopMiniWindow) null else ({ openRemoteDesktop(fromChat = true) }),
+                             onOpenRemoteDesktopFromWorkbench = if (activeRemoteDesktopMiniWindow) null else ({ openRemoteDesktop(fromChat = false) }),
+                             onOpenWorkerItem = ::openBotWorkerItem,
+@@ -734,7 +753,7 @@ internal fun RemoteApp(
+                             onOpenDrawer = if (effectiveBotMode) { { rootScope.launch { compactDrawerState.open() } } } else null,
+                             showDrawerButton = effectiveBotMode && !permanentDirectory,
+                         )
+-                        HomeTab.Providers -> ProviderDialScreen(
++                        HomeTab.Providers -> if (SlimFeatures.AGENT_PROVIDERS) ProviderDialScreen(
+                             state = state, hosts = hosts,
+                             onSelectHost = model::selectHost,
+                             onLoad = model::loadAgentProviders,
+@@ -748,7 +767,7 @@ internal fun RemoteApp(
+                         )
+                         HomeTab.Settings -> StatusScreen(state, model, model.pairingStatus(),
+                             onBack = { switchRootTab(if (effectiveBotMode) HomeTab.Bot else HomeTab.Chat) }, root = true, onOpenAgent = { switchRootTab(HomeTab.Providers) },
+-                            onOpenResources = { resourcesOpen = true },
++                            onOpenResources = if (SlimFeatures.RESOURCES) ({ resourcesOpen = true }) else null,
+                             onOpenRemoteDesktop = if (activeRemoteDesktopMiniWindow) ({ remoteDesktopMiniWindowSuspended = false; remoteDesktopMiniWindowOpen = false }) else ({ openRemoteDesktop(fromChat = false) }))
+                     }
+                 }
+@@ -756,7 +775,7 @@ internal fun RemoteApp(
+             }
+             if (showBottomTabBar) HomeTabBar(homeTab, onSelect = ::switchRootTab,
+                 modifier = Modifier.onSizeChanged { tabBarHeightPx = it.height },
+-                settingsHasBadge = AppUpdateController.availableUpdate != null,
++                settingsHasBadge = SlimFeatures.APP_UPDATE && AppUpdateController.availableUpdate != null,
+                 showBotTab = botTabAvailable, botMode = effectiveBotMode, botBadgeTone = botBadgeTone)
+         }
+     }
+@@ -779,7 +798,7 @@ internal fun RemoteApp(
+                     onAddHost = { addingHost = true },
+                     onOpenDirectRuntime = ::openDirectRuntime,
+                     onOpenSessions = { sessionsOverlayOpen = true },
+-                    onOpenProviders = { providersOverlayOpen = true },
++                    onOpenProviders = if (SlimFeatures.AGENT_PROVIDERS) ({ providersOverlayOpen = true }) else ({}),
+                     onOpenSettings = { settingsOverlayOpen = true },
+                     onOpenRemoteDesktop = if (activeRemoteDesktopMiniWindow) null else ({ openRemoteDesktop(fromChat = false) }),
+                     onCloseDownloads = { allDownloadsOpen = false },
+@@ -875,7 +894,7 @@ internal fun RemoteApp(
+                     onAddHost = { addingHost = true },
+                     onOpenDirectRuntime = ::openDirectRuntime,
+                     onOpenSessions = { providersOverlayOpen = false; settingsOverlayOpen = false; sessionsOverlayOpen = true },
+-                    onOpenProviders = { sessionsOverlayOpen = false; settingsOverlayOpen = false; providersOverlayOpen = true },
++                    onOpenProviders = if (SlimFeatures.AGENT_PROVIDERS) ({ sessionsOverlayOpen = false; settingsOverlayOpen = false; providersOverlayOpen = true }) else ({}),
+                     onOpenSettings = { sessionsOverlayOpen = false; providersOverlayOpen = false; settingsOverlayOpen = true },
+                     onOpenRemoteDesktop = if (activeRemoteDesktopMiniWindow) null else ({ openRemoteDesktop(fromChat = false) }),
+                     onCloseDownloads = { allDownloadsOpen = false },
+@@ -893,7 +912,8 @@ internal fun RemoteApp(
+                 )
+             },
+             main = {
+-                val visibleBanner = state.feedback.banner?.takeIf { page != HomeOverlay.Pairing && page != HomeOverlay.RemoteDesktop }
++                val visibleBanner = state.feedback.banner
++                    ?.takeIf { SlimFeatures.FEEDBACK_BANNER && page != HomeOverlay.Pairing && page != HomeOverlay.RemoteDesktop }
+                 val bannerTransition = remember { MutableTransitionState(visibleBanner != null) }
+                 bannerTransition.targetState = visibleBanner != null
+                 val bannerOccupiesTop = bannerTransition.currentState || bannerTransition.targetState
+@@ -979,7 +999,7 @@ internal fun RemoteApp(
+                                     ) {
+                                         when (basePage) {
+                                             HomeOverlay.Sessions -> renderRuntimeList { if (newSessionOpen) closeSessionDraft() else sessionsOverlayOpen = false }
+-                                            HomeOverlay.Providers -> ProviderDialScreen(
++                                            HomeOverlay.Providers -> if (SlimFeatures.AGENT_PROVIDERS) ProviderDialScreen(
+                                                 state = state, hosts = hosts,
+                                                 onSelectHost = model::selectHost,
+                                                 onLoad = model::loadAgentProviders,
+@@ -996,7 +1016,7 @@ internal fun RemoteApp(
+                                                 onBack = { settingsOverlayOpen = false },
+                                                 root = false,
+                                                 onOpenAgent = { settingsOverlayOpen = false; providersOverlayOpen = true },
+-                                                onOpenResources = { resourcesOpen = true },
++                                                onOpenResources = if (SlimFeatures.RESOURCES) ({ resourcesOpen = true }) else null,
+                                                 onOpenRemoteDesktop = if (miniWindowHostedInRemoteDesktop) ({ remoteDesktopMiniWindowSuspended = false; remoteDesktopMiniWindowOpen = false }) else ({ openRemoteDesktop(fromChat = false) }),
+                                             )
+                                             else -> Unit
+@@ -1026,8 +1046,8 @@ internal fun RemoteApp(
+                                             onOpenRemoteDesktop = if (miniWindowHostedInRemoteDesktop) null else ({ openRemoteDesktop(fromChat = true) }),
+                                             onBackOverride = ::returnFromChatOverlay)
+                                     }
+-                                    HomeOverlay.Downloads -> HostDownloadsScreen(state, model, onBack = { allDownloadsOpen = false })
+-                                    HomeOverlay.Resources -> ResourceManagerScreen(
++                                    HomeOverlay.Downloads -> if (SlimFeatures.DOWNLOADS) HostDownloadsScreen(state, model, onBack = { allDownloadsOpen = false })
++                                    HomeOverlay.Resources -> if (SlimFeatures.RESOURCES) ResourceManagerScreen(
+                                         snapshot = state.hostResourceSnapshot,
+                                         loading = state.hostResourcesLoading,
+                                         actionBusy = state.hostResourceActionBusy,
+@@ -1088,7 +1108,7 @@ internal fun RemoteApp(
+                             },
+                         ) {
+                             when (overlayPage) {
+-                                HomeOverlay.RemoteDesktop -> RemoteDesktopScreen(
++                                HomeOverlay.RemoteDesktop -> if (SlimFeatures.REMOTE_DESKTOP) RemoteDesktopScreen(
+                                     state = state,
+                                     controller = model.remoteDesktopFor(state.hostId),
+                                     onBack = {
+@@ -1388,7 +1408,7 @@ private fun RemoteAppPermanentDirectory(
+                 homeTab,
+                 onSelect = onSelectPermanentTab,
+                 reportFeedbackAnchor = false,
+-                settingsHasBadge = AppUpdateController.availableUpdate != null,
++                settingsHasBadge = SlimFeatures.APP_UPDATE && AppUpdateController.availableUpdate != null,
+                 showBotTab = botTabAvailable,
+                 botMode = effectiveBotMode,
+                 botBadgeTone = botBadgeTone,
+@@ -1453,7 +1473,7 @@ private fun PairingScreen(
+             else L10n.tr("这是旧版二维码（无端到端加密材料）：请在电脑上重新执行 orbis pair")
+         }
+         clearError()
+-        pair(v2.relayUrl, v2.code, raw)
++        pair(v2.relayUrl, v2.code, normalizePairingQrInput(raw))
+         return null
+     }
+     Scaffold(
+@@ -1810,7 +1830,7 @@ internal fun RuntimeListScreen(
+                     actions = {
+                         SelectionToolbar(selecting = selecting, contentAlignment = Alignment.CenterEnd, normal = {
+                             ExternalImportButton(importCount, onOpenImports)
+-                            if (state.canOpenRemoteDesktop && onOpenRemoteDesktop != null) {
++                            if (SlimFeatures.REMOTE_DESKTOP && state.canOpenRemoteDesktop && onOpenRemoteDesktop != null) {
+                                 NeumorphIconButton(
+                                     onClick = onOpenRemoteDesktop,
+                                     icon = OrbisSymbols.RemoteDesktop,
+@@ -1819,12 +1839,14 @@ internal fun RuntimeListScreen(
+                                 )
+                             }
+                             // New session rises from the source list instead of creating an empty remote session.
+-                            DownloadStatusButton(
+-                                activeCount = preparedDownloadCount ?: state.downloads.count { it.value.status in setOf("queued", "downloading") },
+-                                enabled = true,
+-                                onClick = onOpenDownloads,
+-                                modifier = Modifier.testTag("home-downloads"),
+-                            )
++                            if (SlimFeatures.DOWNLOADS) {
++                                DownloadStatusButton(
++                                    activeCount = preparedDownloadCount ?: state.downloads.count { it.value.status in setOf("queued", "downloading") },
++                                    enabled = true,
++                                    onClick = onOpenDownloads,
++                                    modifier = Modifier.testTag("home-downloads"),
++                                )
++                            }
+                             NeumorphIconButton(onToggleDraft, OrbisSymbols.Add,
+                                 if (draftOpen) L10n.tr("收起新会话") else L10n.tr("新建会话"),
+                                 modifier = Modifier.testTag("home-new-session").graphicsLayer { rotationZ = draftRotation },
+@@ -1929,7 +1951,7 @@ internal fun RuntimeListScreen(
+                                     tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                 Spacer(Modifier.height(14.dp))
+                                 Text(L10n.tr("暂无在线会话"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+-                                if (state.canOpenRemoteDesktop && onOpenRemoteDesktop != null) {
++                                if (SlimFeatures.REMOTE_DESKTOP && state.canOpenRemoteDesktop && onOpenRemoteDesktop != null) {
+                                     Spacer(Modifier.height(16.dp))
+                                     NeumorphActionButton(
+                                         onClick = onOpenRemoteDesktop,
+@@ -2792,7 +2814,7 @@ internal fun ChatScreen(
+     val attachedUploads = runtimeUploads.filter { it.taskId in attachedTaskIds }
+     val attachablePaths = attachedUploads.filter { it.status == "completed" }.mapNotNull(UploadTask::remotePath)
+     // 基础协议支持附件路径，不使用 `messageAttachments` 能力位（ADR-0012）。
+-    val canAttachFiles = ownsComposer && !kimiCode && !openClawComposer && runtime != null && state.hostId != null
++    val canAttachFiles = SlimFeatures.ATTACHMENTS && ownsComposer && !kimiCode && !openClawComposer && runtime != null && state.hostId != null
+     val hasComposerAttachments = canAttachFiles && attachedTaskIds.isNotEmpty()
+     val composerMode = composerAction(
+         isWorking = runtime?.status == "running",
+@@ -3339,7 +3361,7 @@ internal fun ChatScreen(
+                     )
+                 },
+                 actions = {
+-                    if (state.canOpenRemoteDesktop && onOpenRemoteDesktop != null) {
++                    if (SlimFeatures.REMOTE_DESKTOP && state.canOpenRemoteDesktop && onOpenRemoteDesktop != null) {
+                         val chatFocusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                         NeumorphIconButton(
+                             onClick = {
+@@ -4090,7 +4112,7 @@ internal fun ChatScreen(
+                             }
+                         }
+                     }
+-                    val voiceButtonEnabled = (runtime != null || launchOpen) && voiceInput.phase != VoiceCapturePhase.Finishing
++                    val voiceButtonEnabled = SlimFeatures.VOICE && (runtime != null || launchOpen) && voiceInput.phase != VoiceCapturePhase.Finishing
+                     // Keep text fields enabled during Hold so trailingIcon pointer gestures are NEVER cancelled mid-press!
+                     val composerFieldEnabled = (runtime != null || launchOpen) && voiceInput.phase != VoiceCapturePhase.Finishing
+                     val composerFieldReadOnly = voiceInput.phase == VoiceCapturePhase.Listening
