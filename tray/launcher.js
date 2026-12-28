@@ -63,6 +63,19 @@ function isPidAlive(pid) {
   }
 }
 
+/**
+ * pairing.window 记录配对窗口进程 PID；若该进程已被强杀/崩溃，标记会残留并导致
+ * 常驻 Host 永久不再拉起。这里按 PID 存活校验并清理残留标记。
+ */
+function pairingWindowActive() {
+  try {
+    const pid = Number(fs.readFileSync(PAIRING_FLAG, 'utf8').trim());
+    if (pid > 0 && isPidAlive(pid)) return true;
+  } catch {}
+  try { fs.unlinkSync(PAIRING_FLAG); } catch {}
+  return false;
+}
+
 function acquireSingleInstance() {
   fs.mkdirSync(HOME_ORBIS, { recursive: true });
   if (fs.existsSync(LOCK_FILE)) {
@@ -235,14 +248,14 @@ class Launcher {
     // clearStaleLoopback() 是异步的：必须防重入，否则 start() 与 checkConnectivity() 兜底
     // 会并发拉起两个 Host，一个占住单实例锁，另一个反复报「此状态目录已有正在运行的 Host」。
     if (this.stopping || this.spawning || this.child) return;
-    if (fs.existsSync(PAIRING_FLAG)) {
+    if (pairingWindowActive()) {
       this.tray.setState('reconnecting', '', 'Orbis 配对窗口开启中，稍后自动恢复 Host');
       return;
     }
     this.spawning = true;
     try {
       await clearStaleLoopback();
-      if (this.stopping || this.child || fs.existsSync(PAIRING_FLAG)) return;
+      if (this.stopping || this.child || pairingWindowActive()) return;
       if (!fs.existsSync(HOST_SCRIPT)) {
         this.tray.setStatus([`状态：找不到 Host 入口`, `路径：${HOST_SCRIPT}`, `分享码：${SHARE_CODE}`]);
         this.tray.setState('offline', '', 'Host 入口不存在');
@@ -377,7 +390,7 @@ class Launcher {
   /** 每次启动（并每 30s）做全链路连通自检；快捷方式失效时自动重建。 */
   async checkConnectivity() {
     // 兜底拉起：配对窗口结束后或 Host 意外退出未被 on('exit') 捕获时，自检自动恢复常驻。
-    if (!this.child && !this.spawning && !this.pendingRestart && !this.pairingLinkChild && !fs.existsSync(PAIRING_FLAG)) this.spawnHost();
+    if (!this.child && !this.spawning && !this.pendingRestart && !this.pairingLinkChild && !pairingWindowActive()) this.spawnHost();
     const repaired = ensureShortcuts();
     const hostAlive = !!this.child;
     const codexOk = Boolean(CODEX_ENTRY) && fs.existsSync(CODEX_ENTRY);
@@ -418,7 +431,7 @@ class Launcher {
     if (!this.guardAlivePid()) this.spawnGuard();
     const s = readStatus();
     const alive = !!this.child;
-    const pairing = this.pairingLinkChild || fs.existsSync(PAIRING_FLAG);
+    const pairing = this.pairingLinkChild || pairingWindowActive();
     let linkReady = false;
     // 常驻重启后 pairingLinkChild/linkStartedAt 会丢失，改用 pairing.window 的创建时间兜底，
     // 避免面板误报「即将生成配对链接与二维码」而看不到已生成的二维码。

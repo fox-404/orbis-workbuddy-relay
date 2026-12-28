@@ -26,6 +26,7 @@ const api = {
   GetWindowRect: user32.func('bool GetWindowRect(void*, _Out_ GATE_RECT*)'),
   GetDlgItem: user32.func('void* GetDlgItem(void*, int32)'),
   GetWindowTextW: user32.func('int32 GetWindowTextW(void*, char16_t*, int32)'),
+  SendMessageBuf: user32.func('intptr_t SendMessageW(void*, uint32, uintptr_t, void*)'),
   GetSystemMetrics: user32.func('int32 GetSystemMetrics(int32)'),
   LoadImageW: user32.func('void* LoadImageW(void*, const char16_t*, uint32, int32, int32, uint32)'),
   DestroyIcon: user32.func('bool DestroyIcon(void*)'),
@@ -267,6 +268,37 @@ async function main() {
     && /this\.restorePairing\(\)/.test(launcher);
   gate('G20', '生成配对链接按钮接线到配对窗口', wired,
     `menu=${/MENU_COPY\) this\.generatePairing\(\)/.test(ui)} btn=${/ID_COPY\) this\.generatePairing\(\)/.test(ui)} callback=${/onCopy:\s*\(\)\s*=>\s*this\.startPairingLink\(\)/.test(launcher)} restore=${/this\.restorePairing\(\)/.test(launcher)}`);
+
+  // G21 日志框与配对链接框真实存在（WS_BORDER 误传 exStyle 会静默创建失败），且 499 字符长链接可写入读回
+  const logHwnd = num(api.GetDlgItem(hwnd, 2004));
+  const linkHwnd = num(api.GetDlgItem(hwnd, 2008));
+  let longLinkOk = false, longLinkLen = 0;
+  if (linkHwnd) {
+    const beforeBuf = Buffer.alloc(4000);
+    const beforeLen = api.SendMessageBuf(linkHwnd, 0x000D, 2000, beforeBuf); // WM_GETTEXT
+    const before = beforeBuf.slice(0, Math.max(0, beforeLen * 2)).toString('utf16le');
+    const probe = `orbis://pair?payload=${'A'.repeat(479)}`;
+    api.SendMessageBuf(linkHwnd, 0x000C, 0, Buffer.from(`${probe}\0`, 'utf16le')); // WM_SETTEXT
+    const afterBuf = Buffer.alloc(4000);
+    const afterLen = api.SendMessageBuf(linkHwnd, 0x000D, 2000, afterBuf);
+    longLinkLen = afterLen;
+    longLinkOk = afterBuf.slice(0, Math.max(0, afterLen * 2)).toString('utf16le') === probe;
+    api.SendMessageBuf(linkHwnd, 0x000C, 0, Buffer.from(`${before}\0`, 'utf16le'));
+  }
+  gate('G21', '日志框与配对链接框存在且可显示长链接', !!logHwnd && !!linkHwnd && longLinkOk,
+    `ID_LOG=${logHwnd} ID_PAIRLINK=${linkHwnd} readback=${longLinkLen}`);
+
+  // G22 配对窗口标记按 PID 存活清理（pair-qr 被强杀后残留标记会让常驻永久不拉起 Host）
+  const flagPath = path.join(HOME, 'pairing.window');
+  let staleFlag = false;
+  try {
+    const pid = Number(fs.readFileSync(flagPath, 'utf8').trim());
+    staleFlag = pid > 0 && !pidAlive(pid);
+  } catch {}
+  const flagGuard = launcher.includes('function pairingWindowActive()')
+    && /isPidAlive\(pid\)/.test(launcher) && !staleFlag;
+  gate('G22', '配对窗口标记按 PID 存活清理', flagGuard,
+    `cleanupFn=${launcher.includes('function pairingWindowActive()')} staleFlag=${staleFlag}`);
 
   const failed = results.filter((r) => !r.ok);
   const stamp = `[${new Date().toISOString()}] panel-gate ${failed.length ? 'FAIL' : 'PASS'} ${results.length - failed.length}/${results.length} ${failed.map((r) => r.id).join(',') || '-'}\n`;

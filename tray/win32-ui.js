@@ -65,6 +65,8 @@ const api = {
   SetDlgItemTextW: user32.func('bool SetDlgItemTextW(void*, int32, const char16_t*)'),
   GetDlgItem: user32.func('void* GetDlgItem(void*, int32)'),
   SendMessageW: user32.func('intptr_t SendMessageW(void*, uint32, uintptr_t, intptr_t)'),
+  // koffi 对超长 const char16_t* 封送会被 Win32 拒绝；WM_SETTEXT 走 UTF-16LE 缓冲区指针。
+  SendMessageBuf: user32.func('intptr_t SendMessageW(void*, uint32, uintptr_t, void*)'),
   SetForegroundWindow: user32.func('bool SetForegroundWindow(void*)'),
   SetWindowPos: user32.func('bool SetWindowPos(void*, intptr_t, int32, int32, int32, int32, uint32)'),
   // koffi 对 POINT* 默认按 in 传参，不回写 JS 对象；必须标 _Out_ 才能拿到真实光标坐标，
@@ -331,10 +333,12 @@ class Win32Tray {
     mk('Static', this.statusLines[0], ID_STATUS, 14, 36, 690, 22, SS_LEFT);
     mk('Static', this.statusLines[1], ID_HOSTID, 14, 60, 690, 22, SS_LEFT);
     mk('Static', this.statusLines[2], ID_PAIRCODE, 14, 84, 690, 22, SS_LEFT);
-    mk('Edit', '', ID_LOG, 14, 112, 480, 126, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, WS_BORDER);
+    // WS_BORDER 是窗口 style 不是 dwExStyle：误传 exStyle 会让 CreateWindowExW 报 87 并静默不创建 Edit 控件。
+    mk('Edit', '', ID_LOG, 14, 112, 480, 126,
+      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER);
     mk('Static', `配对链接（${pairingTtlMinutes()} 分钟有效，链接与配对内容同源本地端）：`, ID_PAIRLBL, 14, 244, 480, 20, SS_LEFT);
     mk('Edit', this.pairingLink, ID_PAIRLINK, 14, 268, 480, 74,
-      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL, WS_BORDER);
+      ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_BORDER);
     mk('Button', '生成配对链接', ID_COPY, 14, 354, 120, 28, BS_PUSHBUTTON);
     mk('Button', '复制配对链接', ID_COPYLINK, 144, 354, 120, 28, BS_PUSHBUTTON);
     mk('Button', '复制配对内容', ID_COPYJSON, 274, 354, 120, 28, BS_PUSHBUTTON);
@@ -459,7 +463,9 @@ class Win32Tray {
     this.pairingLink = link || '';
     this.pairingJson = json || '';
     if (!this.hwnd) return;
-    const linkOk = api.SetDlgItemTextW(this.hwnd, ID_PAIRLINK, this.pairingLink);
+    const linkHwnd = num(api.GetDlgItem(this.hwnd, ID_PAIRLINK));
+    const linkBuf = Buffer.from(`${this.pairingLink}\0`, 'utf16le');
+    api.SendMessageBuf(linkHwnd, 0x000C, 0, linkBuf); // WM_SETTEXT
     const icon = makeQrIcon(this.pairingJson);
     if (this.qrIcon) api.DestroyIcon(this.qrIcon);
     this.qrIcon = icon;
